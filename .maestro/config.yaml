@@ -1,0 +1,4 @@
+# Include native modal content in iOS 26 XCTest snapshots.
+platform:
+  ios:
+    snapshotKeyHonorModalViews: false

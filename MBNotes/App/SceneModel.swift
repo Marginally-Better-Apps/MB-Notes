@@ -8,17 +8,21 @@ import SwiftUI
 @Observable
 final class SceneModel {
     let app: AppModel
-    var openNote: OpenNote?
+    var openNote: OpenNote? {
+        didSet { tracePresentation("changed from \(oldValue?.id.uuidString ?? "none")") }
+    }
     var alert: AppAlert?
     var importProgress: ImportProgress?
     /// A pack waiting for the user to confirm installation.
     var pendingPack: PackInstaller.Preview?
 
     struct OpenNote: Identifiable {
+        // A presentation owns one editor session. Reopening the same file must
+        // create a fresh session after an interactive dismissal.
+        let id = UUID()
         let package: NotePackage
         /// Optional page to show first, for search results.
         var pageID: UUID?
-        var id: URL { package.url }
     }
 
     struct AppAlert: Identifiable {
@@ -44,6 +48,17 @@ final class SceneModel {
 
     func open(_ url: URL, pageID: UUID? = nil) {
         openNote = OpenNote(package: NotePackage(url: url), pageID: pageID)
+    }
+
+    func close(_ presentationID: UUID) {
+        tracePresentation("close \(presentationID)")
+        guard openNote?.id == presentationID else { return }
+        openNote = nil
+    }
+
+    func tracePresentation(_ event: String) {
+        guard Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES" else { return }
+        print("[Editor presentation] \(Date().timeIntervalSince1970) \(event) current=\(openNote?.id.uuidString ?? "none")")
     }
 
     func show(_ error: Error, title: String = "Something went wrong") {

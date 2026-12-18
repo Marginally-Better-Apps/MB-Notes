@@ -1,4 +1,5 @@
 import NoteEngine
+import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -8,14 +9,14 @@ struct FolderView: View {
     @Environment(AppModel.self) private var app
     @Environment(SceneModel.self) private var scene
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.zoomNamespace) private var zoom
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage("libraryLayout") private var layoutRaw = LibraryLayout.gallery.rawValue
     @AppStorage("librarySort") private var sortRaw = LibrarySort.modified.rawValue
-    @State private var items: [LibraryEntry] = []
+    @State private var collection = LibraryCollection()
     @State private var query = ""
     @State private var searchScope = SearchScope.all
-    @State private var searchResults: [SearchResult] = []
+    @State private var search = LibrarySearchModel()
+    @State private var isSearching = false
     @State private var sheet: Sheet?
     @State private var renaming: LibraryEntry?
     @State private var newName = ""
@@ -24,9 +25,10 @@ struct FolderView: View {
     @State private var editMode = EditMode.inactive
     @State private var selection = Set<URL>()
     @State private var dropTarget: URL?
-    @State private var folderToDelete: LibraryEntry?
+    @State private var pendingDeletion: [LibraryEntry] = []
     @State private var createdCount = 0
     @State private var deletedCount = 0
+    @State private var itemFrames: [CGRect] = []
     @ScaledMetric private var tileWidth: CGFloat = 150
 
     enum Sheet: Identifiable {
@@ -51,33 +53,38 @@ struct FolderView: View {
         dynamicTypeSize.isAccessibilitySize ? .list : (LibraryLayout(rawValue: layoutRaw) ?? .gallery)
     }
     private var isEditing: Bool { editMode == .active }
-    private var pinned: [LibraryEntry] { items.filter { !$0.isFolder && $0.isPinned } }
-    private var folders: [LibraryEntry] { items.filter(\.isFolder) }
-    private var notes: [LibraryEntry] { items.filter { !$0.isFolder && !$0.isPinned } }
+    private var items: [LibraryEntry] { collection.items }
+    private var pinned: [LibraryEntry] { collection.pinned }
+    private var folders: [LibraryEntry] { collection.folders }
+    private var notes: [LibraryEntry] { collection.notes }
 
     var body: some View {
         content
-            .navigationTitle(title)
-            .toolbarTitleDisplayMode(isRoot ? .large : .inlineLarge)
-            .toolbarTitleMenu { if !isRoot { titleMenu } }
-            .searchable(text: $query, placement: .automatic, prompt: "Search")
-            .searchScopes($searchScope, activation: .onSearchPresentation) {
-                ForEach(SearchScope.allCases) { Text($0.title).tag($0) }
+            .coordinateSpace(name: "library-content")
+            .onPreferenceChange(LibraryItemFrames.self) { itemFrames = $0 }
+            .overlay {
+                LibraryBackgroundActions(enabled: query.isEmpty && !isSearching && !isEditing
+                    && scene.openNote == nil && scene.alert == nil && sheet == nil
+                    && renaming == nil && pendingDeletion.isEmpty && !showImporter && !showScanner,
+                    itemFrames: itemFrames, actions: creationActions.backgroundActions, quickNote: createQuickNote)
             }
-            .task(id: "\(query)|\(searchScope.rawValue)") {
-                guard !query.isEmpty else { searchResults = []; return }
-                try? await Task.sleep(for: .milliseconds(250))
-                let library = app.library
-                let scope = searchScope == .folder ? folder : nil
-                let q = query
-                let results = try? await Task.detached(priority: .userInitiated) { try await SearchIndex.search(q, in: library, folder: scope) }.value
-                if !Task.isCancelled { searchResults = results ?? [] }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(isRoot ? .large : .inline)
+            .searchable(text: $query, isPresented: $isSearching, placement: .automatic, prompt: "Search")
+            .searchScopes($searchScope, activation: .onSearchPresentation) {
+                ForEach(isRoot ? [SearchScope.all] : SearchScope.allCases) { Text($0.title).tag($0) }
+            }
+            .task(id: "\(query)|\(searchScope.rawValue)|\(app.libraryVersion)|\(folder.path)") {
+                await search.search(query, in: app.library, folder: searchScope == .folder ? folder : nil)
             }
             .toolbar { toolbar }
             .environment(\.editMode, $editMode)
             .task(id: app.libraryVersion) { reload() }
             .onChange(of: sortRaw) { reload() }
             .onChange(of: editMode) { if !isEditing { selection = [] } }
+            .onChange(of: scene.openNote?.id) { _, noteID in
+                if noteID != nil { isSearching = false }
+            }
             .focusedSceneValue(\.libraryActions, LibraryActions(
                 newNote: createQuickNote, newNotebook: { sheet = .newNotebook }, newFolder: { sheet = .newFolder },
                 importFiles: { showImporter = true }, scan: { showScanner = true }, setLayout: { layoutRaw = $0.rawValue }))
@@ -92,43 +99,42 @@ struct FolderView: View {
                 }
             }
             .fullScreenCover(isPresented: $showScanner) {
-                DocumentScannerView { url in Task { await scene.importFiles([url], into: folder) } }
+                DocumentScannerView(onError: { scene.show($0, title: "Couldn't Scan Document") }) { url in
+                    Task { await scene.importFiles([url], into: folder) }
+                }
                     .ignoresSafeArea()
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: DocumentImporter.supportedTypes + [.mbNote, .mbNoteArchive, .mbPack, .zip], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { Task { await scene.importFiles(urls, into: folder) } }
+                switch result {
+                case .success(let urls): Task { await scene.importFiles(urls, into: folder) }
+                case .failure(let error): LibraryOperations.showImportFailure(error, scene: scene)
+                }
             }
             .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
+                    .accessibilityIdentifier("rename-name-field")
                 Button("Cancel", role: .cancel) { renaming = nil }
                 Button("Rename") {
                     if let item = renaming {
-                        do { try app.library.rename(item.url, to: newName) } catch { scene.show(error) }
-                        app.refreshLibrary()
+                        do { try LibraryOperations.rename(item, to: newName, app: app) } catch { scene.show(error) }
                     }
                     renaming = nil
-                }
+                }.disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .confirmationDialog(deleteFolderTitle, isPresented: Binding(get: { folderToDelete != nil }, set: { if !$0 { folderToDelete = nil } }), titleVisibility: .visible) {
-                Button("Delete Folder", role: .destructive) {
-                    if let item = folderToDelete { delete([item], confirmed: true) }
+            .confirmationDialog(LibraryOperations.deleteTitle(pendingDeletion), isPresented: Binding(get: { !pendingDeletion.isEmpty }, set: { if !$0 { pendingDeletion = [] } }), titleVisibility: .visible) {
+                Button(pendingDeletion.count == 1 ? "Delete Folder" : "Delete Items", role: .destructive) {
+                    delete(pendingDeletion, confirmed: true)
                 }
             } message: {
                 Text("Its notes move to Recently Deleted for 30 days.")
             }
     }
 
-    private var deleteFolderTitle: String {
-        guard let item = folderToDelete else { return "" }
-        let count = item.itemCount ?? 0
-        return "Delete “\(item.name)” and its \(count) \(count == 1 ? "item" : "items")?"
-    }
-
     // MARK: Content
 
     @ViewBuilder private var content: some View {
-        if !query.isEmpty {
-            SearchResultsList(results: searchResults, query: query)
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            SearchResultsList(results: search.results, query: query.trimmingCharacters(in: .whitespacesAndNewlines), phase: search.phase)
         } else if items.isEmpty {
             emptyState
         } else if layout == .list {
@@ -144,29 +150,34 @@ struct FolderView: View {
         } description: {
             Text("Start writing, or import a PDF or slide deck to write on.")
         } actions: {
-            Button("New Note", action: createQuickNote).buttonStyle(.borderedProminent)
-            Button("Import…") { showImporter = true }
+            Button("New Note", action: createQuickNote).buttonStyle(.borderedProminent).libraryItemFrame()
+            Button("Import…") { showImporter = true }.libraryItemFrame()
         }
         .dropDestination(for: URL.self, action: handleDrop)
     }
 
     private var gallery: some View {
         ScrollView {
-            let columns = compact
-                ? [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-                : [GridItem(.adaptive(minimum: tileWidth * 0.9, maximum: tileWidth * 1.15), spacing: 20, alignment: .top)]
-            LazyVGrid(columns: columns, alignment: .leading, spacing: compact ? 16 : 24) {
-                if !pinned.isEmpty {
-                    gridHeader("Pinned")
-                    ForEach(pinned) { tile(for: $0) }
-                }
+            VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+                if !pinned.isEmpty { gallerySection(pinned, title: "Pinned") }
                 if !folders.isEmpty {
-                    gridHeader("Folders")
-                    ForEach(folders) { tile(for: $0) }
+                    if compact {
+                        VStack(alignment: .leading, spacing: 8) {
+                            gridHeader("Folders")
+                            VStack(spacing: 0) {
+                                ForEach(folders) { item in
+                                    row(for: item)
+                                        .accessibilityIdentifier("folder-tile-" + item.name)
+                                        .frame(minHeight: 52)
+                                        .background(dropTarget == item.url ? Color.accentColor.opacity(0.1) : Color.clear)
+                                        .overlay(alignment: .bottom) { Divider() }
+                                }
+                            }
+                        }
+                    } else { gallerySection(folders, title: "Folders") }
                 }
                 if !notes.isEmpty {
-                    if !pinned.isEmpty || !folders.isEmpty { gridHeader("Notes") }
-                    ForEach(notes) { tile(for: $0) }
+                    gallerySection(notes, title: !pinned.isEmpty || !folders.isEmpty ? "Notes" : nil)
                 }
             }
             .padding(.horizontal, compact ? 16 : 20)
@@ -175,14 +186,24 @@ struct FolderView: View {
         .dropDestination(for: URL.self, action: handleDrop)
     }
 
-    private func gridHeader(_ text: String) -> some View {
-        Section {} header: {
-            Text(text).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+    private func gallerySection(_ entries: [LibraryEntry], title: String?) -> some View {
+        let columns = compact
+            ? [GridItem(.adaptive(minimum: 140, maximum: 200), spacing: 16, alignment: .top)]
+            : [GridItem(.adaptive(minimum: tileWidth * 0.9, maximum: tileWidth * 1.15), spacing: 20, alignment: .top)]
+        return VStack(alignment: .leading, spacing: 12) {
+            if let title { gridHeader(title) }
+            LazyVGrid(columns: columns, alignment: .leading, spacing: compact ? 16 : 24) {
+                ForEach(entries) { tile(for: $0) }
+            }
         }
     }
 
+    private func gridHeader(_ text: String) -> some View {
+        Text(text).font(.headline).frame(maxWidth: .infinity, alignment: .leading).padding(.top, compact ? 0 : 8)
+    }
+
     private var list: some View {
-        List(selection: $selection) {
+        List {
             if !pinned.isEmpty {
                 Section("Pinned") { ForEach(pinned) { row(for: $0) } }
             }
@@ -205,32 +226,26 @@ struct FolderView: View {
     @ViewBuilder private func tile(for item: LibraryEntry) -> some View {
         let selected = selection.contains(item.url)
         Button {
-            if isEditing {
-                toggleSelection(item)
-            } else if item.isFolder {
-                scene.openNote = nil
-                navigate(to: item.url)
-            } else {
-                scene.open(item.url)
-            }
+            activate(item)
         } label: {
             Group {
                 if item.isFolder {
-                    FolderTile(item: item, highlighted: dropTarget == item.url)
+                    FolderTile(item: item, highlighted: dropTarget == item.url, selected: selected)
                 } else {
-                    NoteTile(item: item, selected: selected)
+                    NoteTile(item: item, selected: selected, location: collection.location(for: item))
                 }
             }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .modifier(MatchedSource(id: item.url, namespace: zoom))
+        .libraryItemFrame()
+        .accessibilityIdentifier(item.isFolder ? "folder-tile-" + item.name : "note-tile-" + item.name)
         .hoverEffect(.lift)
         .draggable(item.url)
         .contextMenu {
-            LibraryItemMenu(item: item, actions: actions)
+            LibraryItemMenu(item: item, actions: actions).environment(app).environment(scene)
         } preview: {
-            if item.isFolder { FolderTile(item: item).padding().frame(width: 200) } else { NoteThumbnail(item: item).frame(width: 220) }
+            if item.isFolder { FolderTile(item: item).padding().frame(width: 200) } else { NoteMenuPreview(item: item) }
         }
         .modifier(FolderDrop(item: item, dropTarget: $dropTarget, onDrop: handleDrop(into:_:)))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -239,16 +254,17 @@ struct FolderView: View {
     @ViewBuilder private func row(for item: LibraryEntry) -> some View {
         Group {
             if item.isFolder {
-                Button { navigate(to: item.url) } label: { FolderRow(item: item) }
+                Button { activate(item) } label: { selectableRow(item) { FolderRow(item: item) } }
             } else {
-                Button { scene.open(item.url) } label: { NoteRow(item: item) }
-                    .modifier(MatchedSource(id: item.url, namespace: zoom))
+                Button { activate(item) } label: { selectableRow(item) { NoteRow(item: item, location: collection.location(for: item)) } }
             }
         }
         .buttonStyle(.plain)
-        .tag(item.url)
+        .accessibilityIdentifier((item.isFolder ? "folder-row-" : "note-row-") + item.name)
+        .accessibilityAddTraits(selection.contains(item.url) ? .isSelected : [])
+        .libraryItemFrame()
         .draggable(item.url)
-        .contextMenu { LibraryItemMenu(item: item, actions: actions) }
+        .contextMenu { LibraryItemMenu(item: item, actions: actions).environment(app).environment(scene) }
         .modifier(FolderDrop(item: item, dropTarget: $dropTarget, onDrop: handleDrop(into:_:)))
         .listRowBackground(dropTarget == item.url ? Color.accentColor.opacity(0.15) : nil)
         .swipeActions(edge: .leading) {
@@ -261,6 +277,20 @@ struct FolderView: View {
             Button(role: .destructive) { delete([item]) } label: { Label("Delete", systemImage: "trash") }
             Button { sheet = .move([item]) } label: { Label("Move", systemImage: "folder") }
         }
+    }
+
+    private func selectableRow<Content: View>(_ item: LibraryEntry, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            if isEditing {
+                Image(systemName: selection.contains(item.url) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selection.contains(item.url) ? Color.accentColor : Color.secondary)
+                    .font(.title3)
+                    .accessibilityHidden(true)
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .contentShape(.rect)
     }
 
     /// Accepts dropped notes and folders, highlighting the folder while hovering.
@@ -295,76 +325,112 @@ struct FolderView: View {
         if isEditing {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done") { withAnimation { editMode = .inactive } }
+                    .accessibilityIdentifier("library-selection-done")
             }
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button { sheet = .move(selectedItems) } label: { Label("Move", systemImage: "folder") }
+            ToolbarItem(placement: .bottomBar) {
+                Button { sheet = .move(selectedItems) } label: {
+                    Label("Move", systemImage: "folder")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
                     .disabled(selection.isEmpty)
-                Spacer()
-                Text(selection.isEmpty ? "Select Items" : "\(selection.count) Selected").font(.footnote)
-                Spacer()
-                Button(role: .destructive) { delete(selectedItems) } label: { Label("Delete", systemImage: "trash") }
+                    .accessibilityLabel("Move")
+                    .accessibilityIdentifier("library-selection-move")
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Text(selection.isEmpty ? "Select Items" : "\(selection.count) Selected")
+                    .font(.footnote)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityIdentifier("library-selection-status")
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button(role: .destructive) { delete(selectedItems) } label: {
+                    Label("Delete", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
                     .disabled(selection.isEmpty)
+                    .accessibilityLabel("Delete")
+                    .accessibilityIdentifier("library-selection-delete")
             }
         } else {
-            ToolbarItem(placement: .primaryAction) { optionsMenu }
+            if !isRoot {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 0) {
+                        if let entry = app.library.item(at: folder) {
+                            LibraryFolderTitleButton(title: title, maximumWidth: compact ? 120 : 200,
+                                rename: { newName = entry.name; renaming = entry },
+                                customize: { sheet = .editFolder(entry) },
+                                move: { sheet = .move([entry]) },
+                                delete: { delete([entry]) })
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                HStack(spacing: 0) {
+                    LibraryOptionsMenu(layout: $layoutRaw, sort: $sortRaw, canSelect: !items.isEmpty && query.isEmpty) {
+                        withAnimation { editMode = .active }
+                    }
+                    Menu { LibraryCreationMenu(actions: creationActions) } label: {
+                        Label("Add", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 20))
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+                    .accessibilityIdentifier("library-add-button")
+                    newNoteButton
+                }
+                .frame(height: 44)
+            }
             if compact {
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                ToolbarSpacer(.flexible, placement: .bottomBar)
-                ToolbarItem(placement: .bottomBar) { newNoteButton }
-            } else {
-                ToolbarItem(placement: .primaryAction) { newNoteButton }
             }
         }
     }
 
-    /// One tap starts a note with the last-used paper; hold for everything else.
+    private var creationActions: LibraryCreationActions {
+        LibraryCreationActions(note: createQuickNote, notebook: { sheet = .newNotebook }, whiteboard: createWhiteboard,
+                               folder: {
+                                   if Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES" {
+                                       print("[Library interaction] Create Folder action received")
+                                   }
+                                   sheet = .newFolder
+                               }, scan: DocumentScannerView.isSupported ? { showScanner = true } : nil,
+                               importFiles: { showImporter = true })
+    }
+
+    /// One tap starts a note with the last-used paper.
     private var newNoteButton: some View {
-        Menu {
-            Button { sheet = .newNotebook } label: { Label("New Notebook…", systemImage: "book.closed") }
-            Button { sheet = .newFolder } label: { Label("New Folder", systemImage: "folder.badge.plus") }
-            Divider()
-            if DocumentScannerView.isSupported {
-                Button { showScanner = true } label: { Label("Scan Documents", systemImage: "doc.viewfinder") }
-            }
-            Button { showImporter = true } label: { Label("Import…", systemImage: "square.and.arrow.down") }
-        } label: {
+        Button(action: createQuickNote) {
             Label("New Note", systemImage: "square.and.pencil")
-        } primaryAction: {
-            createQuickNote()
+                .labelStyle(.iconOnly)
+                .font(.system(size: 20))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
-    }
-
-    private var optionsMenu: some View {
-        Menu {
-            Button { withAnimation { editMode = .active } } label: { Label("Select", systemImage: "checkmark.circle") }
-            Divider()
-            Picker("Layout", selection: $layoutRaw) {
-                Label("Gallery", systemImage: "square.grid.2x2").tag(LibraryLayout.gallery.rawValue)
-                Label("List", systemImage: "list.bullet").tag(LibraryLayout.list.rawValue)
-            }
-            .pickerStyle(.inline)
-            Menu {
-                Picker("Sort By", selection: $sortRaw) {
-                    Text("Date Edited").tag(LibrarySort.modified.rawValue)
-                    Text("Date Created").tag(LibrarySort.created.rawValue)
-                    Text("Title").tag(LibrarySort.name.rawValue)
-                }
-            } label: {
-                Label("Sort By", systemImage: "arrow.up.arrow.down")
-            }
-        } label: {
-            Label("More", systemImage: "ellipsis.circle")
-        }
-    }
-
-    @ViewBuilder private var titleMenu: some View {
-        if let entry = app.library.item(at: folder) {
-            Button { newName = entry.name; renaming = entry } label: { Label("Rename", systemImage: "pencil") }
-            Button { sheet = .editFolder(entry) } label: { Label("Customize…", systemImage: "paintpalette") }
-            Button { sheet = .move([entry]) } label: { Label("Move…", systemImage: "folder") }
-            Divider()
-            Button(role: .destructive) { delete([entry]) } label: { Label("Delete Folder", systemImage: "trash") }
-        }
+        .buttonStyle(.plain)
+        .frame(width: 44, height: 44)
+        .contentShape(.rect)
+        .accessibilityIdentifier("new-note-button")
     }
 
     // MARK: Actions
@@ -375,35 +441,65 @@ struct FolderView: View {
         if selection.contains(item.url) { selection.remove(item.url) } else { selection.insert(item.url) }
     }
 
+    private func activate(_ item: LibraryEntry) {
+        if item.isFolder,
+           Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES" {
+            print("[Library interaction] Folder activation received")
+        }
+        if isEditing { toggleSelection(item) }
+        else if item.isFolder { navigate(to: item.url) }
+        else {
+            LibraryCreationTrace.transition("note-activation-before-open")
+            scene.open(item.url)
+            LibraryCreationTrace.transition("note-activation-after-open")
+        }
+    }
+
     private func navigate(to url: URL) {
         NotificationCenter.default.post(name: .navigateToFolder, object: url)
     }
 
     private func createQuickNote() {
+        let captureCreation = LibraryCreationTrace.begin()
+        let logger = Logger(subsystem: "com.marginallybetter.notes", category: "Library")
+        logger.notice("Quick note tap received")
         do {
             let package = try app.createQuickNote(in: folder)
+            if captureCreation { print("[Library creation] saved") }
+            logger.notice("Quick note saved")
             createdCount += 1
             scene.openNote = .init(package: package)
+            if captureCreation { print("[Library creation] presentation requested") }
+            logger.notice("Quick note editor requested")
         } catch {
+            if captureCreation { print("[Library creation] failed") }
+            logger.error("Quick note creation failed")
             scene.show(error)
         }
     }
 
+    private func createWhiteboard() {
+        do {
+            let package = try app.createWhiteboard(in: folder)
+            createdCount += 1
+            scene.openNote = .init(package: package)
+        } catch { scene.show(error) }
+    }
+
     private func delete(_ targets: [LibraryEntry], confirmed: Bool = false) {
         // Folders with contents ask first; notes go straight to Recently Deleted, which can restore them.
-        if !confirmed, targets.count == 1, let only = targets.first, only.isFolder, (only.itemCount ?? 0) > 0 {
-            folderToDelete = only
+        if !confirmed, LibraryOperations.requiresDeleteConfirmation(targets) {
+            pendingDeletion = targets
             return
         }
         do {
-            try app.delete(targets.map(\.url))
+            try LibraryOperations.delete(targets, app: app)
             deletedCount += 1
             selection.subtract(targets.map(\.url))
-            if targets.contains(where: { $0.url == folder }) { NotificationCenter.default.post(name: .folderDeleted, object: folder) }
         } catch {
             scene.show(error)
         }
-        folderToDelete = nil
+        pendingDeletion = []
     }
 
     private func handleDrop(_ urls: [URL], _ location: CGPoint) -> Bool {
@@ -412,19 +508,11 @@ struct FolderView: View {
 
     /// Library items move; anything else is imported.
     private func handleDrop(into destination: URL, _ urls: [URL]) -> Bool {
-        let inLibrary = urls.filter { app.isInLibrary($0) && $0 != destination && !destination.path.hasPrefix($0.path + "/") }
-        let external = urls.filter { !app.isInLibrary($0) }
-        if !inLibrary.isEmpty {
-            do { try app.move(inLibrary, to: destination) } catch { scene.show(error) }
-        }
-        if !external.isEmpty {
-            Task { await scene.importFiles(external, into: destination) }
-        }
-        return !(inLibrary.isEmpty && external.isEmpty)
+        LibraryOperations.acceptDrop(urls, into: destination, app: app, scene: scene)
     }
 
     private func reload() {
-        items = app.library.contents(of: folder, sort: LibrarySort(rawValue: sortRaw) ?? .modified)
+        collection = LibraryCollection(folder: folder, library: app.library, sort: LibrarySort(rawValue: sortRaw) ?? .modified)
         selection = selection.filter { url in items.contains { $0.url == url } }
     }
 }

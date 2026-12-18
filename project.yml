@@ -7,6 +7,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
+    MBNOTES_REPORT_URL: ""
+    MBNOTES_UI_AUTOMATION: "NO"
     CURRENT_PROJECT_VERSION: 1
     MARKETING_VERSION: 0.1.0
 packages:
@@ -64,16 +66,31 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marginallybetter.notes.tests
         GENERATE_INFOPLIST_FILE: YES
+  MBNotesUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MBNotesUITests
+    dependencies:
+      - target: MBNotes
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.marginallybetter.notes.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: MBNotes
+
 schemes:
   MBNotes:
     build:
       targets:
         MBNotes: all
         MBNotesTests: [test]
+        MBNotesUITests: [test]
     run:
       config: Debug
     test:
       config: Debug
       targets:
         - MBNotesTests
+        - MBNotesUITests
         - package: NoteEngine/NoteEngineTests

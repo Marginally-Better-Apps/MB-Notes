@@ -8,7 +8,6 @@ struct PacksView: View {
     @Environment(SceneModel.self) private var scene
     @State private var showImporter = false
     @State private var askingForLink = false
-    @State private var link = ""
     @State private var pendingRemoval: LoadedPack?
     @State private var dropping = false
 
@@ -72,24 +71,28 @@ struct PacksView: View {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button { showImporter = true } label: { Label("From Files…", systemImage: "folder") }
-                    Button { link = ""; askingForLink = true } label: { Label("From Link…", systemImage: "link") }
+                        .accessibilityIdentifier("pack-add-files")
+                    Button { askingForLink = true } label: { Label("From Link…", systemImage: "link") }
+                        .accessibilityIdentifier("pack-add-link")
                 } label: {
                     Label("Add Pack", systemImage: "plus")
                 }
+                .accessibilityIdentifier("pack-add-button")
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.mbPack, .zip, .folder], allowsMultipleSelection: true) { result in
-            guard case .success(let urls) = result else { return }
-            Task { await scene.importFiles(urls, into: app.library.root) }
+            switch result {
+            case .success(let urls): Task { await scene.importFiles(urls, into: app.library.root) }
+            case .failure(let error): LibraryOperations.showImportFailure(error, scene: scene)
+            }
         }
-        .alert("Add Pack from Link", isPresented: $askingForLink) {
-            TextField("https://…/pack.mbpack", text: $link)
-                .textInputAutocapitalization(.never)
-                .keyboardType(.URL)
-            Button("Cancel", role: .cancel) {}
-            Button("Add") {
-                guard let url = URL(string: link.trimmingCharacters(in: .whitespaces)) else { return }
-                scene.handleOpenURL(URL(string: "mbnotes://install?url=\(url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")!)
+        .sheet(isPresented: $askingForLink) {
+            PackLinkSheet { url in
+                var components = URLComponents()
+                components.scheme = "mbnotes"
+                components.host = "install"
+                components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+                if let installURL = components.url { scene.handleOpenURL(installURL) }
             }
         }
         .confirmationDialog("Remove “\(pendingRemoval?.manifest.name ?? "")”?", isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }), titleVisibility: .visible) {

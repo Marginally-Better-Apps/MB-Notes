@@ -1,10 +1,8 @@
 import NoteEngine
 import UIKit
 
-/// Draws a page's background in tiles so it stays sharp at any zoom.
-final class TiledBackgroundView: UIView {
-    override class var layerClass: AnyClass { CATiledLayer.self }
-
+/// Draws the whole paper at once, avoiding tile flashes during page swipes.
+final class PageBackgroundView: UIView {
     var page: PageSpec
     var renderer: PageRenderer
 
@@ -12,15 +10,12 @@ final class TiledBackgroundView: UIView {
         self.page = page
         self.renderer = renderer
         super.init(frame: .zero)
-        let tiled = layer as! CATiledLayer
-        tiled.levelsOfDetail = 5
-        tiled.levelsOfDetailBias = 3
-        tiled.tileSize = CGSize(width: 512, height: 512)
         isOpaque = true
         backgroundColor = .white
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
@@ -29,15 +24,18 @@ final class TiledBackgroundView: UIView {
     }
 }
 
-/// One page: a hairline edge, tiled background, and interactive elements.
+/// One page: a hairline edge, paper background, and interactive elements.
 final class PageView: UIView {
     var page: PageSpec
     private var renderer: PageRenderer
-    private let background: TiledBackgroundView
+    private let background: PageBackgroundView
     private let elementsLayer = UIView()
+    private let tapeLayer = CanvasOverlayLayer()
     private weak var controller: NoteCanvasController?
     private(set) var elementViews: [UUID: ElementView] = [:]
     private var mode = EditorMode.view
+    var acceptsInkInput: Bool { mode == .pen }
+    private(set) lazy var canvas = NoteCanvas(pageView: self)
 
     var elementsInteractive = false {
         didSet { updateInteractivity() }
@@ -47,7 +45,7 @@ final class PageView: UIView {
         self.page = page
         self.renderer = renderer
         self.controller = controller
-        background = TiledBackgroundView(page: page, renderer: renderer)
+        background = PageBackgroundView(page: page, renderer: renderer)
         super.init(frame: CGRect(x: 0, y: 0, width: page.size.width, height: page.size.height))
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.08
@@ -61,15 +59,44 @@ final class PageView: UIView {
         elementsLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         elementsLayer.clipsToBounds = true
         addSubview(elementsLayer)
+        canvas.frame = bounds
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        canvas.contentSize = bounds.size
+        addSubview(canvas)
+        tapeLayer.frame = bounds
+        tapeLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        addSubview(tapeLayer)
         reloadElements()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func setPageNumber(_ number: Int) {
+        background.isAccessibilityElement = true
+        background.accessibilityIdentifier = "page-surface-\(number)"
+        background.accessibilityLabel = "Page \(number)"
+        background.accessibilityTraits = .image
+        background.accessibilityValue = renderer.catalog.resolvePaper(page.paper.template, embedded: renderer.manifest.embedded).name
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        canvas.contentSize = bounds.size
+        layer.shadowPath = UIBezierPath(rect: bounds).cgPath
+    }
+
+    /// Text and selection touches reach the elements beneath the transparent ink surface.
+    func elementHit(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard elementsInteractive, let hit = elementsLayer.hitTest(elementsLayer.convert(point, from: self), with: event),
+              hit !== elementsLayer else { return nil }
+        return hit
+    }
+
     func update(page: PageSpec, renderer: PageRenderer) {
         self.page = page
         self.renderer = renderer
         background.page = page
+        background.accessibilityValue = renderer.catalog.resolvePaper(page.paper.template, embedded: renderer.manifest.embedded).name
         background.renderer = renderer
         background.layer.contents = nil
         background.setNeedsDisplay()
@@ -78,11 +105,13 @@ final class PageView: UIView {
 
     func setMode(_ mode: EditorMode, interactive: Bool) {
         self.mode = mode
-        elementsInteractive = interactive
+        if elementsInteractive != interactive { elementsInteractive = interactive }
+        else { updateInteractivity() }
     }
 
     private func updateInteractivity() {
         elementsLayer.isUserInteractionEnabled = elementsInteractive
+        tapeLayer.isUserInteractionEnabled = mode == .view || elementsInteractive
         elementViews.values.forEach { $0.setInteractive(elementsInteractive, mode: mode) }
     }
 
@@ -96,12 +125,13 @@ final class PageView: UIView {
         for element in page.elements {
             if let existing = elementViews[element.id] {
                 if existing.element != element { existing.element = element }
-                elementsLayer.bringSubviewToFront(existing)
+                existing.superview?.bringSubviewToFront(existing)
                 continue
             }
             let view = ElementView.make(for: element, pageID: page.id, renderer: renderer, controller: controller)
             elementViews[element.id] = view
-            elementsLayer.addSubview(view)
+            if element.kind == .tape { tapeLayer.addSubview(view) }
+            else { elementsLayer.addSubview(view) }
         }
         updateInteractivity()
     }
@@ -110,7 +140,28 @@ final class PageView: UIView {
         (elementViews[id] as? TextElementView)?.beginEditing()
     }
 
+    /// Authoritative history keeps the page and its objects while starting a
+    /// fresh public PencilKit input session without cached, processed raw ink.
+    func replaceInkCanvas() -> NoteCanvas {
+        let old = canvas
+        let replacement = NoteCanvas(pageView: self)
+        replacement.frame = bounds
+        replacement.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        replacement.contentSize = bounds.size
+        canvas = replacement
+        insertSubview(replacement, belowSubview: tapeLayer)
+        old.removeFromSuperview()
+        return replacement
+    }
+
     func updateContentScale(_ scale: CGFloat) {
+        // Keep neighboring pages bounded to four million pixels each.
+        let budget = sqrt(4_000_000 / max(1, bounds.width * bounds.height))
+        let backgroundScale = min(scale, budget)
+        if abs(background.contentScaleFactor - backgroundScale) > 0.05 {
+            background.contentScaleFactor = backgroundScale
+            background.setNeedsDisplay()
+        }
         for view in elementViews.values { view.updateContentScale(scale) }
     }
 }

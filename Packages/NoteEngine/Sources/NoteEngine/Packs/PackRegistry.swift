@@ -86,7 +86,9 @@ public struct PackCatalog: Sendable {
     }
 
     public func resolveSticker(_ ref: ContentRef, embedded: EmbeddedResources? = nil) -> StickerDefinition? {
-        sticker(ref) ?? embedded?.stickers[ref.rawValue]
+        if let found = sticker(ref) ?? embedded?.stickers[ref.rawValue], found.emoji != nil || found.image != nil || found.layers?.isEmpty == false { return found }
+        // A missing or obsolete pack entry must remain visible and selectable.
+        return StickerDefinition(id: ref.itemID, name: "Unavailable sticker", emoji: "❔")
     }
 
     public func assetURL(packID: String, path: String) -> URL? {

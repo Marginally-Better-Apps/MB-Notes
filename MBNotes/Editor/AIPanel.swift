@@ -12,6 +12,10 @@ struct AIPanel: View {
     @State private var isWorking = false
     @State private var error: String?
     @State private var task: Task<Void, Never>?
+    @State private var activeRequestID: UUID?
+    @State private var showingSettings = false
+    @State private var status = "Reading note…"
+    @FocusState private var inputFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,7 +23,11 @@ struct AIPanel: View {
                 ContentUnavailableView {
                     Label("AI Is Off", systemImage: "sparkles")
                 } description: {
-                    Text("Choose Apple Intelligence, a small on-device model, or your own API key in Settings › AI. MB Notes never sends your notes anywhere until you do.")
+                    Text("Choose Apple Intelligence, an on-device model, or your own API provider.")
+                } actions: {
+                    Button("Set Up AI") { showingSettings = true }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("ai-setup")
                 }
             } else {
                 ScrollViewReader { proxy in
@@ -31,7 +39,11 @@ struct AIPanel: View {
                                     .foregroundStyle(.secondary)
                                 Spacer()
                                 if !history.isEmpty {
-                                    Button("Clear") { history = []; streaming = "" }.font(.caption)
+                                    Button("Clear") { history = []; streaming = "" }
+                                        .font(.caption)
+                                        .frame(minHeight: 44)
+                                        .disabled(isWorking)
+                                        .accessibilityIdentifier("ai-clear")
                                 }
                             }
                             if history.isEmpty && streaming.isEmpty {
@@ -44,10 +56,11 @@ struct AIPanel: View {
                                 bubble(streaming, mine: false)
                             }
                             if isWorking && streaming.isEmpty {
-                                ProgressView().frame(maxWidth: .infinity)
+                                ProgressView(status).frame(maxWidth: .infinity)
                             }
                             if let error {
                                 Label(error, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("ai-error")
                             }
                             Color.clear.frame(height: 1).id("end")
                         }
@@ -56,6 +69,18 @@ struct AIPanel: View {
                     .onChange(of: streaming) { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 inputBar
+            }
+        }
+        .onDisappear(perform: cancelRequest)
+        .sheet(isPresented: $showingSettings) {
+            NavigationStack {
+                AISettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { showingSettings = false }
+                                .accessibilityIdentifier("ai-settings-done")
+                        }
+                    }
             }
         }
     }
@@ -85,20 +110,24 @@ struct AIPanel: View {
         HStack {
             TextField("Ask a question", text: $question, axis: .vertical)
                 .lineLimit(1...4)
+                .focused($inputFocused)
+                .accessibilityIdentifier("ai-question")
                 .onSubmit { send(question) }
             if isWorking {
-                Button { task?.cancel() } label: { Image(systemName: "stop.circle.fill").font(.title2) }
+                Button { task?.cancel() } label: { Image(systemName: "stop.circle.fill").font(.title2).frame(width: 44, height: 44) }
                     .accessibilityLabel("Stop")
+                    .accessibilityIdentifier("ai-stop")
             } else {
-                Button { send(question) } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                Button { send(question) } label: { Image(systemName: "arrow.up.circle.fill").font(.title2).frame(width: 44, height: 44) }
                     .disabled(question.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityLabel("Send")
+                    .accessibilityIdentifier("ai-send")
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.panel))
-        .padding()
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
     }
 
     private func bubble(_ text: String, mine: Bool) -> some View {
@@ -109,69 +138,105 @@ struct AIPanel: View {
                 Button {
                     addToNote(text)
                 } label: {
-                    Label("Add to Note", systemImage: "plus.rectangle.portrait").font(.caption.weight(.medium))
+                    Label("Add as Page", systemImage: "plus.rectangle.portrait").font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
+                .buttonBorderShape(.roundedRectangle(radius: 8))
                 .controlSize(.small)
+                .accessibilityLabel("Add to Note")
+                .accessibilityIdentifier("ai-add-page")
             }
         }
         .padding(mine ? 12 : 0)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        .background(mine ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 18, style: .continuous))
+        .background(mine ? AnyShapeStyle(.fill.tertiary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 8))
     }
 
     private func summarize() {
         run(label: "Summarize this note") {
-            ai.summarize(noteTitle: model.manifest.title, context: await context())
+            ai.summarize(noteTitle: model.manifest.title, context: try await context())
         }
     }
 
     private func send(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !isWorking, !trimmed.isEmpty else { return }
         question = ""
         let prior = history
         run(label: trimmed) {
-            ai.ask(trimmed, noteTitle: model.manifest.title, context: await context(), history: prior)
+            ai.ask(trimmed, noteTitle: model.manifest.title, context: try await context(), history: prior)
         }
     }
 
-    private func context() async -> String {
+    private func context() async throws -> String {
+        try Task.checkCancellation()
         model.save()
+        status = "Reading note…"
         await model.recognizeAll()
+        try Task.checkCancellation()
+        status = "Asking \(ai.provider?.displayName ?? "AI")…"
         return model.noteContext()
     }
 
-    private func run(label: String, stream: @escaping () async -> AsyncThrowingStream<String, Error>) {
+    private func cancelRequest() {
+        task?.cancel()
+        task = nil
+        activeRequestID = nil
+        streaming = ""
+        isWorking = false
+    }
+
+    private func run(label: String, stream: @escaping () async throws -> AsyncThrowingStream<String, Error>) {
+        guard !isWorking else { return }
+        question = ""
+        inputFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         error = nil
         history.append(AIMessage(.user, label))
         isWorking = true
         streaming = ""
+        let requestID = UUID()
+        activeRequestID = requestID
         task = Task {
             do {
-                for try await chunk in await stream() {
+                try Task.checkCancellation()
+                let response = try await stream()
+                try Task.checkCancellation()
+                for try await chunk in response {
+                    try Task.checkCancellation()
+                    guard activeRequestID == requestID else { return }
                     streaming += chunk
                 }
-            } catch is CancellationError {
+                try Task.checkCancellation()
+                guard activeRequestID == requestID else { return }
+                if !streaming.isEmpty { history.append(AIMessage(.assistant, streaming)) }
             } catch {
-                self.error = error.localizedDescription
+                guard activeRequestID == requestID else { return }
+                // Stop keeps the partial answer. Disappearance invalidates the
+                // request above, so a dismissed panel cannot publish an answer.
+                if Task.isCancelled || error is CancellationError {
+                    if !streaming.isEmpty { history.append(AIMessage(.assistant, streaming)) }
+                } else {
+                    self.error = error.localizedDescription
+                }
             }
-            if !streaming.isEmpty { history.append(AIMessage(.assistant, streaming)) }
+            guard activeRequestID == requestID else { return }
             streaming = ""
             isWorking = false
+            activeRequestID = nil
+            task = nil
         }
     }
 
     /// Adds the answer to a new page as a text box.
     private func addToNote(_ text: String) {
         let plain = (try? AttributedString(markdown: text)).map { String($0.characters) } ?? text
-        let lined = PaperRef(template: ContentRef(packID: CorePack.id, itemID: "lined"))
-        model.addPage(after: model.pageCount - 1, paper: lined)
-        let index = model.pageCount - 1
+        model.addPage(after: model.currentPageIndex)
+        let index = model.currentPageIndex
         let size = model.manifest.pages[index].size
         var style = model.textStyle
         style.fontSize = 14
         model.addElement(.text(plain, frame: Rect(x: 72, y: 72, width: size.width - 120, height: size.height - 120), style: style), toPage: index)
+        model.flash("Added to page \(index + 1)")
     }
 }

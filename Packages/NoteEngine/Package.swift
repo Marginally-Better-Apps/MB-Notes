@@ -21,7 +21,12 @@ let package = Package(
         ),
         .testTarget(
             name: "NoteEngineTests",
-            dependencies: ["NoteEngine", .product(name: "ZIPFoundation", package: "ZIPFoundation")]
+            dependencies: ["NoteEngine", .product(name: "ZIPFoundation", package: "ZIPFoundation")],
+            resources: [
+                .process("Fixtures/native-note.png"),
+                .process("Fixtures/native-ipad-original.drawing"),
+                .process("Fixtures/native-ipad-auto.drawing")
+            ]
         ),
     ],
     swiftLanguageModes: [.v5]

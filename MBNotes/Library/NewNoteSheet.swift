@@ -5,7 +5,7 @@ import SwiftUI
 struct PaperPreview: View {
     let template: PaperTemplate
     var packID: String
-    var accent: String = "#6A45E0"
+    var accent: String = BrandPalette.ink
     var title: String = "Notebook"
     var parameters: [String: Double] = [:]
     @Environment(AppModel.self) private var app
@@ -61,7 +61,7 @@ struct ColorGrid: View {
     @Environment(AppModel.self) private var app
     @State private var showMore = false
 
-    private static let names = ["Violet", "Indigo", "Blue", "Teal", "Green", "Amber", "Orange", "Red", "Pink", "Purple", "Brown", "Gray"]
+    private static let names = ["Ink", "Violet", "Pink", "Peach", "Star", "Indigo", "Blue", "Teal", "Green", "Amber", "Orange", "Red", "Rose", "Plum", "Brown", "Gray"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -71,7 +71,7 @@ struct ColorGrid: View {
                 }
                 ColorPicker("Custom", selection: Binding(get: { Color(hex: hex) }, set: { hex = $0.hexString }), supportsOpacity: false)
                     .labelsHidden()
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
             }
             if showMore {
                 ForEach(app.catalog.allPalettes.filter { $0.id != "themes" }) { palette in
@@ -94,8 +94,10 @@ struct ColorGrid: View {
                 .fill(Color(hex: color))
                 .frame(width: 36, height: 36)
                 .overlay {
-                    if selected { Image(systemName: "checkmark").font(.body.weight(.bold)).foregroundStyle(.white) }
+                    if selected { Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette).font(.body.weight(.bold)).foregroundStyle(.white, .black) }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
@@ -130,7 +132,9 @@ struct NotebookSheet: View {
                                 .frame(width: 96)
                         }
                         VStack(alignment: .leading, spacing: 8) {
+                            Text("Name").font(.subheadline).foregroundStyle(.secondary)
                             TextField("Name", text: $title)
+                                .accessibilityIdentifier("notebook-name-field")
                                 .font(.title3)
                                 .focused($titleFocused)
                                 .submitLabel(.done)
@@ -221,7 +225,9 @@ struct NotebookSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Create", role: .confirm, action: create) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create", role: .confirm, action: create).accessibilityIdentifier("notebook-create")
+                }
             }
             .defaultFocus($titleFocused, true)
         }

@@ -1,6 +1,6 @@
 # On-device models and AI
 
-MB Notes keeps intelligence on the device by default. Small specialized models handle specific jobs: snapping shapes, transcribing, labeling speakers, cleaning audio, tagging, and titling. Open-ended work, such as summaries and questions, goes through the AI provider the user chooses.
+MB Notes keeps intelligence on the device by default. Small specialized models handle specific jobs: transcribing, labeling speakers, cleaning audio, tagging, and titling. Open-ended work, such as summaries and questions, goes through the AI provider the user chooses.
 
 ## Desert Ant Labs models
 
@@ -8,7 +8,7 @@ MB Notes keeps intelligence on the device by default. Small specialized models h
 
 | Model | What it does | Size | How MB Notes uses it | Delivery |
 | --- | --- | --- | --- | --- |
-| **Shapes** | Classifies one hand-drawn stroke as a rectangle, ellipse, triangle, star, or line | 0.2 MB Core ML | Optional. The editor's own `StrokeBeautifier` (in NoteEngine, plain geometry) handles lines, arrows, elbow connectors, polygons, stars, and ellipses; Shapes is kept as an extra classifier. | Downloads quietly the first time it's needed |
+| **Shapes** | Classifies one hand-drawn stroke as a rectangle, ellipse, triangle, star, or line | 0.2 MB Core ML | Reserved for a future optional classifier. The editor uses `StrokeBeautifier` in NoteEngine for geometric snapping, without a model download. | Available in Settings; unused by the editor |
 | **Voz** | Speech to text with word timings; Parakeet TDT 0.6B v3, about 300× real time on an iPhone, 25 European languages | 467 MB | Re-transcribes a recording after you stop, for better accuracy and word-level timings | Download button in Settings |
 | **Uhm** | Finds um, uh, and hmm from audio, frame by frame | 45 MB | Marks fillers so playback can skip them | Download button |
 | **Clear** | Speech enhancement: removes noise and echo, normalizes loudness; DeepFilterNet 3 | 9 MB | Optional cleaned-up copy of a recording for playback | Downloads quietly |
@@ -38,7 +38,7 @@ During recording, Apple's on-device `SpeechTranscriber` (iOS 26) produces a live
 | Tier | Models | Why |
 | --- | --- | --- |
 | Built into iOS | Apple SpeechTranscriber, Vision handwriting recognition, Apple Intelligence | Zero cost, always available |
-| Quiet download on first use | Shapes, Clear, Gist | A few MB, so asking would be noise |
+| Quiet download on first use | Clear, Gist | A few MB, so asking would be noise |
 | Explicit download in **Settings › On-device models** | Voz, Uhm, Title, speaker labels, local LLM | Tens to hundreds of MB, so the user decides |
 
 Nothing is bundled in the app binary. That keeps the App Store download small, and Desert Ant's SDK caches weights from Hugging Face anyway. Each model can be switched off (kept on disk, not used) or deleted individually in Settings. Features that depend on a model show as unavailable while it is off.

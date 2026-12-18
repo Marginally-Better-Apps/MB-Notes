@@ -28,8 +28,10 @@ struct LibraryItemMenu: View {
                 Button { openWindow(id: "note", value: item.url) } label: { Label("Open in New Window", systemImage: "macwindow.badge.plus") }
             }
             Menu {
+                if item.manifest?.kind != .whiteboard {
                 ShareLink(item: NotePDFExport(package: NotePackage(url: item.url), catalog: app.catalog), preview: SharePreview(item.name)) {
                     Label("PDF", systemImage: "doc.richtext")
+                }
                 }
                 ShareLink(item: NoteArchiveExport(package: NotePackage(url: item.url)), preview: SharePreview(item.name)) {
                     Label("MB Notes File", systemImage: "doc.zipper")
@@ -63,9 +65,9 @@ struct MoveSheet: View {
     @State private var askingForFolder = false
 
     private var blocked: Set<URL> {
-        var set = Set<URL>()
+        let parents = Set(items.map { $0.url.deletingLastPathComponent() })
+        var set = parents.count == 1 ? parents : Set<URL>()
         for item in items {
-            set.insert(item.url.deletingLastPathComponent())
             if item.isFolder { set.insert(item.url) }
         }
         return set
@@ -74,7 +76,7 @@ struct MoveSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                row(name: "Library", color: nil, url: app.library.root, depth: 0)
+                row(name: "All Notes", color: nil, url: app.library.root, depth: 0)
                 ForEach(FolderNode.flatten(tree), id: \.node.id) { entry in
                     row(name: entry.node.name, color: entry.node.metadata.color, url: entry.node.url, depth: entry.depth + 1)
                 }
@@ -93,10 +95,11 @@ struct MoveSheet: View {
                 Button("Create and Move") {
                     do {
                         let url = try app.createFolder(named: newFolderName, in: app.library.root)
-                        try app.move(items.map(\.url), to: url)
+                        try LibraryOperations.move(items.map(\.url), to: url, app: app)
                         dismiss()
                     } catch { scene.show(error) }
                 }
+                .disabled(newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .task { tree = FolderNode.tree(for: app.library) }
         }
@@ -106,18 +109,21 @@ struct MoveSheet: View {
     private func row(name: String, color: String?, url: URL, depth: Int) -> some View {
         let disabled = blocked.contains(url) || items.contains { url.path.hasPrefix($0.url.path + "/") }
         return Button {
-            do { try app.move(items.map(\.url), to: url) } catch { scene.show(error) }
-            dismiss()
+            do {
+                try LibraryOperations.move(items.map(\.url), to: url, app: app)
+                dismiss()
+            } catch { scene.show(error) }
         } label: {
             HStack {
                 Image(systemName: depth == 0 ? "books.vertical" : "folder.fill")
                     .foregroundStyle(color.map { Color(hex: $0) } ?? .accentColor)
                 Text(name)
                 Spacer()
-                if blocked.contains(url) { Text("Current").font(.footnote).foregroundStyle(.secondary) }
+                if items.allSatisfy({ $0.url.deletingLastPathComponent() == url }) { Text("Current").font(.footnote).foregroundStyle(.secondary) }
             }
             .padding(.leading, CGFloat(max(0, depth - 1)) * 20)
         }
         .disabled(disabled)
+        .accessibilityIdentifier("move-destination-" + name)
     }
 }

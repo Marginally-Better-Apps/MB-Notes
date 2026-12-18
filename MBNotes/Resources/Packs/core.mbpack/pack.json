@@ -20,14 +20,26 @@
   ],
   "stickers": [
     "stickers/emoji.json",
-    "stickers/labels.json"
+    "stickers/labels.json",
+    "stickers/icons.json"
   ],
   "palettes": [
+    {
+      "id": "brand",
+      "name": "MB Notes",
+      "colors": [
+        "#FFA678",
+        "#F76CA0",
+        "#8056F6",
+        "#4C3AD6",
+        "#FFC428"
+      ]
+    },
     {
       "id": "themes",
       "name": "Themes",
       "colors": [
-        "#6A45E0",
+        "#4C3AD6",
         "#3D4DB7",
         "#0A62C9",
         "#00747F",

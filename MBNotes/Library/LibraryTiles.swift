@@ -61,16 +61,23 @@ struct StickerView: View {
 struct FolderTile: View {
     let item: LibraryEntry
     var highlighted = false
+    var selected = false
 
     var body: some View {
         VStack(spacing: 6) {
-            FolderGlyph(metadata: item.folder ?? FolderMetadata(color: "#6A45E0", symbol: "folder.fill"))
+            FolderGlyph(metadata: item.folder ?? FolderMetadata(color: BrandPalette.ink, symbol: "folder.fill"))
                 .padding(.horizontal, 10)
-                .scaleEffect(highlighted ? 1.06 : 1)
-                .animation(.snappy, value: highlighted)
+                .overlay(alignment: .topTrailing) {
+                    if selected { LibrarySelectionMark().padding(6) }
+                }
+                .overlay {
+                    if selected || highlighted {
+                        RoundedRectangle(cornerRadius: Radius.tile).stroke(.tint, lineWidth: 2)
+                    }
+                }
             Text(item.name)
                 .font(.footnote)
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.center)
             Text(countLabel)
                 .font(.caption2)
@@ -123,17 +130,14 @@ struct NoteThumbnail: View {
 struct NoteTile: View {
     let item: LibraryEntry
     var selected = false
+    var location: String?
 
     var body: some View {
         VStack(spacing: 6) {
             NoteThumbnail(item: item)
                 .overlay(alignment: .topTrailing) {
                     if selected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.title3)
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, .tint)
-                            .padding(6)
+                        LibrarySelectionMark().padding(6)
                     }
                 }
                 .overlay {
@@ -142,9 +146,12 @@ struct NoteTile: View {
                     }
                 }
             Text(item.name)
-                .font(.footnote)
-                .lineLimit(2)
+                .font(.subheadline)
+                .lineLimit(2, reservesSpace: true)
                 .multilineTextAlignment(.center)
+            if let location {
+                Text(location).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            }
             HStack(spacing: 4) {
                 if item.isPinned { Image(systemName: "pin.fill").font(.system(size: 8)) }
                 Text(item.modifiedAt.libraryDescription)
@@ -154,12 +161,13 @@ struct NoteTile: View {
             .foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.accessibilityDescription)
+        .accessibilityLabel([item.accessibilityDescription, location].compactMap { $0 }.joined(separator: ", "))
     }
 
     @ViewBuilder private var badges: some View {
         if let manifest = item.manifest {
             if !manifest.recordings.isEmpty { Image(systemName: "waveform") }
+            if manifest.kind == .whiteboard { Image(systemName: "infinity") }
             if manifest.kind == .document { Image(systemName: "doc.richtext") }
         }
     }
@@ -168,6 +176,7 @@ struct NoteTile: View {
 /// A note in list layout: thumbnail, title, date and first line.
 struct NoteRow: View {
     let item: LibraryEntry
+    var location: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -176,19 +185,22 @@ struct NoteRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     if item.isPinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(.secondary) }
-                    Text(item.name).font(.body).lineLimit(1)
+                    Text(item.name).font(.body).lineLimit(2)
                 }
                 HStack(spacing: 6) {
-                    Text(item.modifiedAt.libraryDescription)
+                    Text(item.modifiedAt.libraryDescription).fixedSize()
                     if let preview = item.previewLine { Text(preview).lineLimit(1) }
                     if let manifest = item.manifest, !manifest.recordings.isEmpty { Image(systemName: "waveform") }
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                if let location { Text(location).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
         }
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .contentShape(.rect)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.accessibilityDescription)
+        .accessibilityLabel([item.accessibilityDescription, location].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -197,14 +209,26 @@ struct FolderRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "folder.fill")
+            Image(systemName: item.folder?.symbol ?? "folder.fill")
                 .font(.title2)
-                .foregroundStyle(Color(hex: item.folder?.color ?? "#6A45E0"))
+                .foregroundStyle(Color(hex: item.folder?.color ?? BrandPalette.ink))
                 .frame(width: 44)
-            Text(item.name).lineLimit(1)
+            Text(item.name).lineLimit(2)
             Spacer()
             Text("\(item.itemCount ?? 0)").foregroundStyle(.secondary)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(item.name), folder, \(item.itemCount ?? 0) \((item.itemCount ?? 0) == 1 ? "item" : "items")")
+    }
+}
+
+private struct LibrarySelectionMark: View {
+    var body: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .font(.title3)
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, .tint)
+            .accessibilityHidden(true)
     }
 }
 
@@ -212,11 +236,10 @@ extension LibraryEntry {
     /// The first typed line, for list previews.
     var previewLine: String? {
         guard let manifest else { return nil }
-        for page in manifest.pages {
-            for element in page.elements {
-                if let text = element.text?.string.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    return text.components(separatedBy: .newlines).first
-                }
+        let elements = manifest.pages.flatMap(\.elements) + (manifest.whiteboard?.elements ?? [])
+        for element in elements {
+            if let text = element.text?.string.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return text.components(separatedBy: .newlines).first
             }
         }
         return nil
@@ -229,11 +252,25 @@ extension LibraryEntry {
         case .notebook: parts.append("notebook")
         case .document: parts.append("imported document")
         case .note: parts.append("note")
+        case .whiteboard: parts.append("whiteboard")
         }
-        parts.append("\(manifest.pages.count) \(manifest.pages.count == 1 ? "page" : "pages")")
+        if manifest.kind != .whiteboard { parts.append("\(manifest.pages.count) \(manifest.pages.count == 1 ? "page" : "pages")") }
         parts.append("edited \(modifiedAt.libraryDescription)")
         if !manifest.recordings.isEmpty { parts.append("has recording") }
         if isPinned { parts.append("pinned") }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// Context previews use an already-loaded image and do not start tasks inside UIKit's preview host.
+struct NoteMenuPreview: View {
+    let item: LibraryEntry
+    var body: some View {
+        Group {
+            if let image = ThumbnailCache.shared.cached(for: item) { Image(uiImage: image).resizable().scaledToFit() }
+            else { Color(uiColor: .secondarySystemBackground).overlay { Label(item.name, systemImage: "note.text").padding() } }
+        }
+        .frame(width: 220, height: 294)
+        .clipShape(.rect(cornerRadius: Radius.tile))
     }
 }

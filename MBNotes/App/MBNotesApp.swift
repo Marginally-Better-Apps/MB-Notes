@@ -11,6 +11,8 @@ struct MBNotesApp: App {
     private var theme: AppTheme { AppTheme(rawValue: themeID) ?? .default }
     private var appearance: AppearancePreference { AppearancePreference(rawValue: appearanceID) ?? .system }
 
+    init() { GalaReporter.start(screenshotAfter: 3) }
+
     var body: some Scene {
         WindowGroup {
             SceneRoot(app: app)
@@ -52,8 +54,12 @@ private struct SceneRoot: View {
             .environment(app)
             .environment(scene)
             .onOpenURL { scene.handleOpenURL($0) }
-            .fullScreenCover(item: $scene.openNote) { note in
-                EditorView(package: note.package, initialPageID: note.pageID) { scene.openNote = nil }
+            .fullScreenCover(item: $scene.openNote, onDismiss: {
+                scene.tracePresentation("dismissed")
+                app.refreshLibrary()
+            }) { note in
+                EditorView(package: note.package, initialPageID: note.pageID) { scene.close(note.id) }
+                    .id(note.id)
                     .environment(app)
                     .environment(scene)
                     .environment(\.theme, theme)
@@ -133,6 +139,15 @@ struct LibraryCommands: Commands {
                 .disabled(library == nil)
         }
         CommandMenu("Note") {
+            if let editor {
+                Button("Undo") { editor.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!editor.canUndo)
+                Button("Redo") { editor.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!editor.canRedo)
+                Divider()
+            }
             ForEach(Array(EditorMode.allCases.enumerated()), id: \.element) { index, mode in
                 Button(mode.title) { editor?.setMode(mode) }
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])

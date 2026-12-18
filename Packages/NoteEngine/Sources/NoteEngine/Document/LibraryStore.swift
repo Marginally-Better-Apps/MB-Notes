@@ -178,6 +178,7 @@ public final class LibraryStore: @unchecked Sendable {
             manifest.title = name
             manifest.modifiedAt = Date()
             try package.writeManifest(manifest)
+            try package.reidentifyHistory(as: manifest.id)
         }
         let current = isNote ? url.deletingPathExtension().lastPathComponent : url.lastPathComponent
         guard current != clean else { return url }

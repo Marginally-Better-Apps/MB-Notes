@@ -2,97 +2,6 @@ import NoteEngine
 import PencilKit
 import SwiftUI
 
-/// Page thumbnails: jump, reorder, duplicate, and delete.
-struct PageNavigator: View {
-    let model: EditorModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var thumbnails: [UUID: UIImage] = [:]
-    @State private var editMode = EditMode.inactive
-
-    var body: some View {
-        NavigationStack {
-            List {
-                ForEach(Array(model.manifest.pages.enumerated()), id: \.element.id) { index, page in
-                    row(index: index, page: page)
-                }
-                .onMove { model.movePage(from: $0, to: $1) }
-                .onDelete { offsets in
-                    for index in offsets.sorted(by: >) { model.deletePage(index) }
-                }
-            }
-            .environment(\.editMode, $editMode)
-            .navigationTitle("Pages")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(editMode == .active ? "Done" : "Edit") { withAnimation { editMode = editMode == .active ? .inactive : .active } }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { model.addPage(after: model.pageCount - 1) } label: { Label("Add Page", systemImage: "plus") }
-                }
-            }
-        }
-    }
-
-    private func row(index: Int, page: PageSpec) -> some View {
-        let current = index == model.currentPageIndex
-        return Button {
-            model.canvas?.scroll(toPage: index)
-            dismiss()
-        } label: {
-            HStack(spacing: 16) {
-                thumbnail(page)
-                    .frame(height: 96)
-                    .clipShape(.rect(cornerRadius: Radius.thumb))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.thumb).strokeBorder(.separator, lineWidth: 0.5))
-                    .overlay(RoundedRectangle(cornerRadius: Radius.thumb + 3).stroke(.tint, lineWidth: current ? 2.5 : 0).padding(-3))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Page \(index + 1)")
-                    Text(model.catalog.resolvePaper(page.paper.template, embedded: model.manifest.embedded).name)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    if current { Text("Current").font(.caption).foregroundStyle(.tint) }
-                }
-                Spacer()
-            }
-        }
-        .buttonStyle(.plain)
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button(role: .destructive) { model.deletePage(index) } label: { Label("Delete", systemImage: "trash") }
-                .disabled(model.pageCount <= 1)
-        }
-        .swipeActions(edge: .leading) {
-            Button { model.duplicatePage(index) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
-                .tint(.accentColor)
-        }
-        .contextMenu {
-            Button { model.duplicatePage(index) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
-            Button { model.addPage(after: index - 1) } label: { Label("Insert Page Before", systemImage: "arrow.up.doc") }
-            Button { model.addPage(after: index) } label: { Label("Insert Page After", systemImage: "arrow.down.doc") }
-            Button { model.movePage(from: [index], to: 0) } label: { Label("Move to Start", systemImage: "arrow.up.to.line") }
-            Button { model.movePage(from: [index], to: model.pageCount) } label: { Label("Move to End", systemImage: "arrow.down.to.line") }
-            Divider()
-            Button(role: .destructive) { model.deletePage(index) } label: { Label("Delete", systemImage: "trash") }
-                .disabled(model.pageCount <= 1)
-        } preview: {
-            thumbnail(page).frame(width: 240)
-        }
-        .task(id: model.pageRevision(page.id)) {
-            let renderer = model.renderer
-            let ink = model.drawing(for: page.id)
-            thumbnails[page.id] = await Task.detached { renderer.image(for: page, width: 240, ink: ink) }.value
-        }
-    }
-
-    @ViewBuilder private func thumbnail(_ page: PageSpec) -> some View {
-        if let image = thumbnails[page.id] {
-            Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-        } else {
-            Rectangle().fill(.quaternary).aspectRatio(page.size.width / page.size.height, contentMode: .fit)
-        }
-    }
-}
-
 /// Change the paper for this page or the whole note, and tune template parameters.
 struct PaperSheet: View {
     let model: EditorModel
@@ -235,7 +144,7 @@ struct StickerPicker: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
+                        .buttonBorderShape(.roundedRectangle(radius: 8))
                         if !recent.isEmpty {
                             section("Recent", stickers: recent)
                         }
@@ -254,15 +163,16 @@ struct StickerPicker: View {
                 }
                 .padding(20)
             }
-            .searchable(text: $query, prompt: "Search Stickers")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Stickers")
             .navigationTitle("Stickers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done", role: .confirm) { dismissKeyboard(); dismiss() } }
             }
             .background {
                 // Off-screen field that brings up the system emoji keyboard.
                 EmojiKeyboardField(isActive: $showingKeyboard) { emoji in
+                    dismissKeyboard()
                     remember(ContentRef(packID: EmojiPack.id, itemID: emoji))
                     onEmoji(emoji)
                     dismiss()
@@ -280,6 +190,7 @@ struct StickerPicker: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 10)], spacing: 10) {
                 ForEach(stickers, id: \.self) { ref in
                     Button {
+                        dismissKeyboard()
                         remember(ref)
                         onPick(ref)
                         dismiss()
@@ -292,9 +203,14 @@ struct StickerPicker: View {
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight)
                     .accessibilityLabel(Text(app.catalog.sticker(ref)?.name ?? ref.itemID))
+                    .accessibilityIdentifier("sticker-choice-" + ref.rawValue)
                 }
             }
         }
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func remember(_ ref: ContentRef) {

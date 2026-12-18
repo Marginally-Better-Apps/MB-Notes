@@ -1,0 +1,62 @@
+appId: com.marginallybetter.notes
+name: Visible creation and persistent editor tools
+---
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+      '-fingerDrawing': true
+      '-appearance': dark
+- tapOn:
+    id: library-add-button
+- assertVisible:
+    id: create-notebook
+- assertVisible:
+    id: create-whiteboard
+- assertVisible:
+    id: create-folder
+- takeScreenshot: visible-creation-menu
+- tapOn:
+    id: create-folder
+- tapOn:
+    id: folder-name-field
+- inputText: Visible menu folder
+- tapOn:
+    id: folder-create
+- assertVisible:
+    id: folder-tile-Visible menu folder
+- tapOn:
+    id: new-note-button
+- assertVisible:
+    id: editor-mode-view
+- assertVisible:
+    id: editor-mode-text
+- assertVisible:
+    id: editor-mode-select
+- assertVisible:
+    id: editor-more
+- tapOn:
+    id: editor-mode-text
+- tapOn:
+    point: '40%, 45%'
+- inputText: Saved with the new toolbar
+- tapOn:
+    id: text-format-done
+- assertVisible: Saved with the new toolbar
+- tapOn:
+    id: editor-mode-pen
+- assertVisible:
+    id: editor-drawing-done
+- assertVisible:
+    id: editor-more
+- tapOn:
+    id: editor-drawing-done
+- takeScreenshot: persistent-editor-tools
+- tapOn:
+    id: editor-back
+- tapOn:
+    id: 'note-tile-Note .*'
+- assertVisible: Saved with the new toolbar
+- takeScreenshot: saved-content-after-reopen

@@ -14,12 +14,19 @@ struct NotePDFExport: Transferable {
     let package: NotePackage
     let catalog: PackCatalog
     var includeTranscripts = false
+    var prepare: (@MainActor @Sendable () async throws -> Void)? = nil
+
+    @MainActor
+    func exportedFile() async throws -> URL {
+        try await prepare?()
+        let manifest = try package.readManifest()
+        let renderer = PageRenderer(package: package, manifest: manifest, catalog: catalog)
+        return try PDFExporter(renderer: renderer).export(options: .init(includeRecognizedText: true, includeTranscripts: includeTranscripts))
+    }
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .pdf) { export in
-            let manifest = try export.package.readManifest()
-            let renderer = PageRenderer(package: export.package, manifest: manifest, catalog: export.catalog)
-            let url = try PDFExporter(renderer: renderer).export(options: .init(includeRecognizedText: true, includeTranscripts: export.includeTranscripts))
+            let url = try await export.exportedFile()
             return SentTransferredFile(url)
         }
         .suggestedFileName { export in
@@ -32,10 +39,17 @@ struct NotePDFExport: Transferable {
 struct NoteArchiveExport: Transferable {
     let package: NotePackage
     var includeRecordings = true
+    var prepare: (@MainActor @Sendable () async throws -> Void)? = nil
+
+    @MainActor
+    func exportedFile() async throws -> URL {
+        try await prepare?()
+        return try package.exportArchive(includeRecordings: includeRecordings)
+    }
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(exportedContentType: .mbNoteArchive) { export in
-            SentTransferredFile(try export.package.exportArchive(includeRecordings: export.includeRecordings))
+            SentTransferredFile(try await export.exportedFile())
         }
         .suggestedFileName { export in
             ((try? export.package.readManifest().title) ?? "Note") + "." + NotePackage.archiveExtension
@@ -72,7 +86,7 @@ struct FolderNode: Identifiable, Hashable {
             let entries = library.contents(of: folder, sort: .name)
             return entries.filter(\.isFolder).map { entry in
                 let kids = build(entry.url)
-                return FolderNode(url: entry.url, name: entry.name, metadata: entry.folder ?? FolderMetadata(color: "#6A45E0", symbol: "folder.fill"),
+                return FolderNode(url: entry.url, name: entry.name, metadata: entry.folder ?? FolderMetadata(color: BrandPalette.ink, symbol: "folder.fill"),
                                   noteCount: entry.itemCount ?? 0, children: kids.isEmpty ? nil : kids)
             }
         }
@@ -82,24 +96,5 @@ struct FolderNode: Identifiable, Hashable {
     /// Every node, depth first, with its nesting depth.
     static func flatten(_ nodes: [FolderNode], depth: Int = 0) -> [(node: FolderNode, depth: Int)] {
         nodes.flatMap { [($0, depth)] + flatten($0.children ?? [], depth: depth + 1) }
-    }
-}
-
-extension EnvironmentValues {
-    /// Namespace for the zoom transition from a library tile into the editor.
-    @Entry var zoomNamespace: Namespace.ID?
-}
-
-/// Marks a tile as the source of the editor's zoom transition when a namespace is available.
-struct MatchedSource: ViewModifier {
-    let id: URL
-    let namespace: Namespace.ID?
-
-    func body(content: Content) -> some View {
-        if let namespace {
-            content.matchedTransitionSource(id: id, in: namespace)
-        } else {
-            content
-        }
     }
 }

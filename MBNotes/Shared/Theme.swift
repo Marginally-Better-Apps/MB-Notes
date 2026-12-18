@@ -2,6 +2,14 @@ import NoteEngine
 import SwiftUI
 import UIKit
 
+enum BrandPalette {
+    static let peach = "#FFA678"
+    static let pink = "#F76CA0"
+    static let violet = "#8056F6"
+    static let ink = "#4C3AD6"
+    static let star = "#FFC428"
+}
+
 /// The app's color themes. Each has light and dark palettes and a matching app icon.
 ///
 /// Keep the cases in sync with `THEMES` in Scripts/render_icon.py and the alternate
@@ -29,7 +37,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable {
 
     var light: Palette {
         switch self {
-        case .iris: return Palette(accent: "#6A45E0", secondaryAccent: "#C2477E", groupedBackground: "#EDECF6", elevatedSurface: "#FFFFFF", canvasBackdrop: "#DFDDEA")
+        case .iris: return Palette(accent: BrandPalette.ink, secondaryAccent: "#C2477E", groupedBackground: "#F4F3F7", elevatedSurface: "#FFFFFF", canvasBackdrop: "#E6E4EC")
         case .graphite: return Palette(accent: "#3A3A3C", secondaryAccent: "#6E6E73", groupedBackground: "#ECECF0", elevatedSurface: "#FFFFFF", canvasBackdrop: "#DCDCE1")
         case .ocean: return Palette(accent: "#0A62C9", secondaryAccent: "#00808A", groupedBackground: "#EAEDF5", elevatedSurface: "#FFFFFF", canvasBackdrop: "#DADEE8")
         case .sage: return Palette(accent: "#2E7650", secondaryAccent: "#5F7226", groupedBackground: "#EBEEF1", elevatedSurface: "#FFFFFF", canvasBackdrop: "#DCDFE2")
@@ -90,7 +98,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable {
     var accentHex: String { light.accent }
 
     /// A curated set of colors for folders and notebooks that sits well with every theme.
-    static let itemColors = ["#6A45E0", "#3D4DB7", "#0A62C9", "#00747F", "#2E7650", "#8C5A00", "#B8471A", "#BE1E3D", "#B5336D", "#7E3A9C", "#7F5537", "#3A3A3C"]
+    static let itemColors = [BrandPalette.ink, BrandPalette.violet, BrandPalette.pink, BrandPalette.peach, BrandPalette.star, "#3D4DB7", "#0A62C9", "#00747F", "#2E7650", "#8C5A00", "#B8471A", "#BE1E3D", "#B5336D", "#7E3A9C", "#7F5537", "#3A3A3C"]
 
     // MARK: Persistence
 
@@ -104,7 +112,7 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable {
     /// Switches the app icon to this theme's, if the user wants icons to follow the theme.
     /// iOS shows its own confirmation alert, so callers should do this once, not per swatch.
     @MainActor
-    func applyIconIfNeeded(completion: @escaping (Error?) -> Void = { _ in }) {
+    func applyIconIfNeeded(completion: @escaping @Sendable (Error?) -> Void = { _ in }) {
         guard UIApplication.shared.supportsAlternateIcons,
               UserDefaults.standard.object(forKey: Self.matchIconKey) as? Bool ?? true,
               UIApplication.shared.alternateIconName != iconName else { return completion(nil) }

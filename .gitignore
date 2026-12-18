@@ -7,3 +7,4 @@ xcuserdata/
 .gala/
 .swiftpm/
 Packages/*/.build/
+__pycache__/

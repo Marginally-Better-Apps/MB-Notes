@@ -1,0 +1,42 @@
+appId: com.marginallybetter.notes
+name: Whiteboard ink, controls, and reopen
+---
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+      '-fingerDrawing': true
+- tapOn:
+    id: library-add-button
+- tapOn:
+    id: create-whiteboard
+- tapOn:
+    id: whiteboard-mode-pen
+- swipe:
+    start: '30%, 40%'
+    end: '65%, 50%'
+    duration: 400
+- tapOn:
+    id: whiteboard-undo
+- tapOn:
+    id: whiteboard-back
+- tapOn:
+    id: 'note-tile-Whiteboard .*'
+- tapOn:
+    id: whiteboard-redo
+- tapOn: Return to Origin
+- tapOn:
+    id: whiteboard-more
+- tapOn: Rename
+- tapOn:
+    text: 'Whiteboard .*'
+- eraseText: 50
+- inputText: E2E whiteboard
+- tapOn: Rename
+- takeScreenshot: whiteboard-ink
+- tapOn:
+    id: whiteboard-back
+- assertVisible:
+    id: note-tile-E2E whiteboard

@@ -50,6 +50,7 @@ public struct PDFExporter {
                 if let ink = inkOverrides[page.id] ?? renderer.ink(for: page) {
                     renderer.drawInk(ink, page: page, in: ctx, rect: rect, scale: options.inkScale)
                 }
+                renderer.drawTapeOverlay(page, in: ctx, rect: rect)
                 if options.includeRecognizedText, let recognition = renderer.package.readRecognition(for: page.id) {
                     Self.drawInvisibleText(recognition.lines, in: ctx)
                 }
@@ -58,6 +59,7 @@ public struct PDFExporter {
                 drawTranscriptPages(context: context, pageSize: firstSize)
             }
         }
+        try PDFNavigationExporter.writeOutline(pages: manifest.pages, at: url)
         return url
     }
 

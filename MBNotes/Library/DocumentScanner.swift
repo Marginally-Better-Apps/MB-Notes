@@ -5,6 +5,7 @@ import VisionKit
 
 /// The system document camera. Scanned pages become one PDF handed to `onScan`.
 struct DocumentScannerView: UIViewControllerRepresentable {
+    var onError: ((Error) -> Void)?
     var onScan: (URL) -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -41,6 +42,7 @@ struct DocumentScannerView: UIViewControllerRepresentable {
 
         func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
             parent.dismiss()
+            parent.onError?(error)
         }
     }
 }

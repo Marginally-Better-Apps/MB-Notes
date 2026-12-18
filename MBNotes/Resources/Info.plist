@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>GalaReportURL</key>
+	<string>$(MBNOTES_REPORT_URL)</string>
+	<key>MBNotesUIAutomation</key>
+	<string>$(MBNOTES_UI_AUTOMATION)</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -1,0 +1,73 @@
+appId: com.marginallybetter.notes
+name: Text, menu actions, and durable undo
+---
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+      '-appearance': dark
+- tapOn:
+    id: new-note-button
+- tapOn:
+    id: editor-mode-text
+- tapOn:
+    point: '40%, 45%'
+- assertVisible:
+    id: text-format-done
+- tapOn:
+    id: text-format-color
+- tapOn: Black
+- inputText: E2E retained text
+- tapOn:
+    id: text-format-done
+- assertVisible: E2E retained text
+- tapOn:
+    id: editor-mode-view
+- tapOn:
+    id: editor-undo
+- assertNotVisible: E2E retained text
+- tapOn:
+    id: editor-redo
+- assertVisible: E2E retained text
+- tapOn:
+    id: editor-back
+- longPressOn:
+    id: 'note-tile-Note .*'
+- assertVisible: Rename
+- tapOn: Rename
+- tapOn:
+    text: 'Note .*'
+- eraseText: 50
+- inputText: E2E note
+- tapOn:
+    text: Rename
+    index: 1
+- longPressOn:
+    id: note-tile-E2E note
+- tapOn: Pin
+- longPressOn:
+    id: note-tile-E2E note
+- tapOn: Unpin
+- tapOn:
+    id: note-tile-E2E note
+- assertVisible: E2E retained text
+- tapOn:
+    id: editor-undo
+- tapOn:
+    id: editor-back
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-uiTestingKeepLibrary': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+      '-appearance': dark
+- tapOn:
+    id: note-tile-E2E note
+- tapOn:
+    id: editor-redo
+- assertVisible: E2E retained text
+- takeScreenshot: text-and-history

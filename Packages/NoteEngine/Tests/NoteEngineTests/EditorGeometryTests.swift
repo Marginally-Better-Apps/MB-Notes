@@ -23,6 +23,37 @@ import Testing
         #expect(layout.offset(centering: 1, viewportLength: 800, zoom: 1) == 538.0)
         #expect(layout.offset(centering: 0, viewportLength: 2000, zoom: 1) == 0.0, "offsets never go negative")
     }
+
+    @Test(arguments: [PageLayout.Axis.horizontal, .vertical])
+    func visiblePagesLoadOnlyNearbyPages(axis: PageLayout.Axis) {
+        let layout = PageLayout(sizes: Array(repeating: .letter, count: 150), axis: axis)
+        #expect(layout.visiblePages(in: layout.frames[75]) == IndexSet(integersIn: 74...76))
+        #expect(layout.visiblePages(in: layout.frames[0]) == IndexSet(integersIn: 0...1))
+        #expect(layout.visiblePages(in: layout.frames[149]) == IndexSet(integersIn: 148...149))
+        #expect(layout.visiblePages(in: layout.frames[75], neighbors: 0) == IndexSet(integer: 75))
+        #expect(layout.visiblePages(in: layout.frames[75], neighbors: -2) == IndexSet(integer: 75))
+    }
+
+    @Test func viewportCanSpanDifferentPageSizes() {
+        let layout = PageLayout(sizes: [.letter, .widescreen, .a4, .letter], axis: .vertical)
+        let viewport = layout.frames[1].union(layout.frames[2])
+        #expect(layout.visiblePages(in: viewport, neighbors: 0) == IndexSet(integersIn: 1...2))
+        #expect(layout.visiblePages(in: viewport) == IndexSet(integersIn: 0...3))
+    }
+
+    @Test func emptyAndInvalidViewportsLoadNothing() {
+        let layout = PageLayout(sizes: [.letter], axis: .horizontal)
+        #expect(layout.visiblePages(in: .zero).isEmpty)
+        #expect(layout.visiblePages(in: .null).isEmpty)
+        #expect(layout.visiblePages(in: .infinite).isEmpty)
+        #expect(PageLayout(sizes: [], axis: .vertical).visiblePages(in: CGRect(x: 0, y: 0, width: 500, height: 500)).isEmpty)
+    }
+
+    @Test func scrollingPastTheDocumentKeepsItsNearestPageReady() {
+        let layout = PageLayout(sizes: [.letter, .letter, .letter], axis: .horizontal)
+        #expect(layout.visiblePages(in: CGRect(x: -1000, y: 0, width: 100, height: 100)) == IndexSet(integersIn: 0...1))
+        #expect(layout.visiblePages(in: CGRect(x: 10000, y: 0, width: 100, height: 100)) == IndexSet(integersIn: 1...2))
+    }
 }
 
 @Suite struct StrokeBeautifierTests {

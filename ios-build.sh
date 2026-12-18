@@ -11,8 +11,9 @@ DERIVED_DATA="$GALA_BUILD_DIR/DerivedData"
 xcodebuild -quiet \
   -project MBNotes.xcodeproj -scheme MBNotes \
   -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath "$DERIVED_DATA" \
+  -derivedDataPath "$DERIVED_DATA" -packageCachePath "$GALA_BUILD_DIR/SwiftPM" \
   -skipMacroValidation -skipPackagePluginValidation \
+  -jobs 2 \
   COMPILATION_CACHE_ENABLE_CACHING=YES \
   CODE_SIGNING_ALLOWED=NO build
 

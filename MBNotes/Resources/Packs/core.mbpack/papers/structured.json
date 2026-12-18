@@ -3,14 +3,14 @@
     "id": "cornell", "name": "Cornell Notes", "category": "Study", "background": "#FFFFFF",
     "layers": [
       { "type": "text", "text": "{{title}}", "x": 36, "y": 30, "width": "100% - 200", "height": 40, "fontSize": 20, "weight": "semibold", "design": "rounded", "color": "accentDark" },
-      { "type": "text", "text": "{{date}}", "x": "100% - 180", "y": 38, "width": 144, "height": 24, "fontSize": 11, "align": "right", "color": "#8A8A99" },
+      { "type": "text", "text": "{{date}}", "x": "100% - 180", "y": 38, "width": 144, "height": 24, "fontSize": 11, "align": "right", "color": "#6C6C78" },
       { "type": "line", "x1": 0, "y1": 84, "x2": "100%", "y2": 84, "color": "accent", "lineWidth": 2 },
       { "type": "hlines", "spacing": 22, "top": 106, "bottom": 160, "left": 180, "color": "#C9D6EA", "lineWidth": 0.6 },
       { "type": "line", "x1": 170, "y1": 84, "x2": 170, "y2": "100% - 150", "color": "#9FB4D9", "lineWidth": 1 },
       { "type": "line", "x1": 0, "y1": "100% - 150", "x2": "100%", "y2": "100% - 150", "color": "#9FB4D9", "lineWidth": 1 },
-      { "type": "text", "text": "CUES", "x": 18, "y": 92, "width": 140, "height": 16, "fontSize": 9, "weight": "bold", "color": "#9FB4D9" },
-      { "type": "text", "text": "NOTES", "x": 182, "y": 92, "width": 200, "height": 16, "fontSize": 9, "weight": "bold", "color": "#9FB4D9" },
-      { "type": "text", "text": "SUMMARY", "x": 18, "y": "100% - 142", "width": 200, "height": 16, "fontSize": 9, "weight": "bold", "color": "#9FB4D9" }
+      { "type": "text", "text": "CUES", "x": 18, "y": 92, "width": 140, "height": 16, "fontSize": 9, "weight": "bold", "color": "#617291" },
+      { "type": "text", "text": "NOTES", "x": 182, "y": 92, "width": 200, "height": 16, "fontSize": 9, "weight": "bold", "color": "#617291" },
+      { "type": "text", "text": "SUMMARY", "x": 18, "y": "100% - 142", "width": 200, "height": 16, "fontSize": 9, "weight": "bold", "color": "#617291" }
     ]
   },
   {

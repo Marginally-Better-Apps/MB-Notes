@@ -5,22 +5,23 @@ import SwiftUI
 struct RecentsView: View {
     @Environment(AppModel.self) private var app
     @Environment(SceneModel.self) private var scene
-    @Environment(\.zoomNamespace) private var zoom
     @State private var items: [LibraryEntry] = []
     @State private var moving: [LibraryEntry]?
+    @State private var renaming: LibraryEntry?
+    @State private var newName = ""
 
     var body: some View {
         List {
             if items.isEmpty {
-                ContentUnavailableView("No Recent Notes", systemImage: "clock", description: Text("Notes you open or edit show up here."))
+                ContentUnavailableView("No Recent Notes", systemImage: "clock", description: Text("Your most recently edited notes show up here."))
             }
             ForEach(LibraryDateGroup.group(items)) { group in
                 Section(group.title) {
                     ForEach(group.items) { item in
                         Button { scene.open(item.url) } label: { NoteRow(item: item) }
                             .buttonStyle(.plain)
-                            .modifier(MatchedSource(id: item.url, namespace: zoom))
-                            .contextMenu { LibraryItemMenu(item: item, actions: actions) }
+                            .accessibilityIdentifier("recent-note-" + item.name)
+                            .contextMenu { LibraryItemMenu(item: item, actions: actions).environment(app).environment(scene) }
                             .swipeActions(edge: .leading) {
                                 Button { app.togglePinned(item) } label: { Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin") }
                                     .tint(.orange)
@@ -34,17 +35,34 @@ struct RecentsView: View {
             }
         }
         .navigationTitle("Recents")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { NotificationCenter.default.post(name: .showLibrarySettings, object: nil) } label: { Label("Settings", systemImage: "gearshape") }
+                    .accessibilityIdentifier("library-settings-button")
+            }
+        }
         .task(id: app.libraryVersion) { items = Array(app.library.allNotes().prefix(60)) }
         .sheet(item: Binding(get: { moving.map(MoveItems.init) }, set: { moving = $0?.items })) { MoveSheet(items: $0.items) }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName).accessibilityIdentifier("rename-name-field")
+            Button("Cancel", role: .cancel) { renaming = nil }
+            Button("Rename") {
+                if let item = renaming {
+                    do { try LibraryOperations.rename(item, to: newName, app: app) } catch { scene.show(error) }
+                }
+                renaming = nil
+            }
+            .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 
     private var actions: LibraryItemActions {
         LibraryItemActions(
-            rename: { _ in },
+            rename: { item in newName = item.name; renaming = item },
             customize: { _ in },
             move: { moving = $0 },
             delete: { items in
-                do { try app.delete(items.map(\.url)) } catch { scene.show(error) }
+                do { try LibraryOperations.delete(items, app: app) } catch { scene.show(error) }
             }
         )
     }
@@ -71,7 +89,7 @@ struct TrashView: View {
             ForEach(items) { item in
                 HStack(spacing: 12) {
                     if item.isFolder {
-                        Image(systemName: "folder.fill").font(.title2).foregroundStyle(Color(hex: item.folder?.color ?? "#6A45E0")).frame(width: 44)
+                        Image(systemName: item.folder?.symbol ?? "folder.fill").font(.title2).foregroundStyle(Color(hex: item.folder?.color ?? BrandPalette.ink)).frame(width: 44)
                     } else {
                         NoteThumbnail(item: item).frame(width: 44)
                     }
@@ -95,6 +113,10 @@ struct TrashView: View {
         }
         .navigationTitle("Recently Deleted")
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { NotificationCenter.default.post(name: .showLibrarySettings, object: nil) } label: { Label("Settings", systemImage: "gearshape") }
+                    .accessibilityIdentifier("library-settings-button")
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Recover All") { items.forEach(restore) }

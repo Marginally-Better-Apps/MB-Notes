@@ -64,6 +64,19 @@ public struct PageLayout: Equatable, Sendable {
         return pageIndex(at: CGPoint(x: center, y: center))
     }
 
+    /// Pages intersecting the viewport, plus neighboring pages to prepare for scrolling.
+    /// Empty space still keeps the nearest page ready. Invalid viewports load no pages.
+    public func visiblePages(in viewport: CGRect, neighbors: Int = 1) -> IndexSet {
+        guard !frames.isEmpty, !viewport.isNull, !viewport.isInfinite,
+              viewport.width > 0, viewport.height > 0,
+              viewport.origin.x.isFinite, viewport.origin.y.isFinite else { return [] }
+        let intersecting = frames.indices.filter { frames[$0].intersects(viewport) }
+        guard let first = intersecting.first ?? visiblePage(in: viewport),
+              let last = intersecting.last ?? visiblePage(in: viewport) else { return [] }
+        let padding = max(0, neighbors)
+        return IndexSet(integersIn: max(0, first - padding)..<min(frames.count, last + padding + 1))
+    }
+
     /// The offset along the axis that centers a page in a viewport of `viewportLength`,
     /// clamped to the document. Used for snapping in side-by-side mode.
     public func offset(centering index: Int, viewportLength: CGFloat, zoom: CGFloat) -> CGFloat {
@@ -73,6 +86,27 @@ public struct PageLayout: Equatable, Sendable {
         let total = (axis == .vertical ? documentSize.height : documentSize.width) * zoom
         let centered = start - (viewportLength - length) / 2
         return min(max(0, centered), max(0, total - viewportLength))
+    }
+
+    /// Centers a page in the full viewport. Insets make the first and last centers reachable.
+    public func centeredOffset(for index: Int, viewportLength: CGFloat, zoom: CGFloat) -> CGFloat {
+        guard let frame = frames[safe: index] else { return 0 }
+        return (axis == .horizontal ? frame.midX : frame.midY) * zoom - viewportLength / 2
+    }
+
+    /// A fitted sideways swipe advances at most one page, measured from where it began.
+    public func snapPage(from start: Int, proposedOffset: CGFloat, velocity: CGFloat, viewportLength: CGFloat, zoom: CGFloat) -> Int? {
+        guard axis == .horizontal, frames.indices.contains(start), zoom > 0 else { return nil }
+        let displacement = proposedOffset - centeredOffset(for: start, viewportLength: viewportLength, zoom: zoom)
+        // Slow drags still turn a page after a deliberate movement. Requiring half
+        // a page makes a short, held swipe fall back to the page it started on.
+        let threshold = min(80, viewportLength * 0.15)
+        let direction: Int
+        if abs(velocity) > 0.2 { direction = velocity > 0 ? 1 : -1 }
+        else if abs(displacement) >= threshold { direction = displacement > 0 ? 1 : -1 }
+        else { direction = 0 }
+        let destination = start + direction
+        return min(frames.count - 1, max(0, min(start + 1, max(start - 1, destination))))
     }
 
     private func span(_ frame: CGRect) -> ClosedRange<CGFloat> {

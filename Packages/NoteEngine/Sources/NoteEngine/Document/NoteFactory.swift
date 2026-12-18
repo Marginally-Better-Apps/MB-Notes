@@ -40,6 +40,12 @@ public enum NoteFactory {
         return manifest
     }
 
+    public static func whiteboard(title: String, accentColor: String) -> NoteManifest {
+        var manifest = NoteManifest(title: title, kind: .whiteboard, accentColor: accentColor, defaultPaper: PaperRef(template: .blankPaper))
+        manifest.whiteboard = WhiteboardSpec()
+        return manifest
+    }
+
     /// The page size a template asks for, falling back to the user's preference.
     public static func pageSize(for paper: ContentRef, preferred: PageSize, catalog: PackCatalog) -> PageSize {
         catalog.paper(paper)?.size ?? preferred
@@ -47,7 +53,12 @@ public enum NoteFactory {
 
     /// Copies every template, cover, and sticker the note references into `embedded`,
     /// and drops snapshots nothing references anymore.
-    public static func embedResources(in manifest: inout NoteManifest, catalog: PackCatalog) {
+    /// History owners can additionally retain sticker references needed by Undo/Redo.
+    public static func embedResources(
+        in manifest: inout NoteManifest,
+        catalog: PackCatalog,
+        retainingStickerReferences: Set<ContentRef> = []
+    ) {
         var papers: [String: PaperTemplate] = [:]
         var covers: [String: CoverDesign] = [:]
         var stickers: [String: StickerDefinition] = [:]
@@ -67,8 +78,16 @@ public enum NoteFactory {
                 }
             }
         }
-        for element in manifest.pages.flatMap(\.elements) {
-            guard let ref = element.sticker else { continue }
+        var stickerRefs = retainingStickerReferences
+        for page in manifest.pages {
+            for element in page.elements {
+                if let ref = element.sticker { stickerRefs.insert(ref) }
+            }
+        }
+        for element in manifest.whiteboard?.elements ?? [] {
+            if let ref = element.sticker { stickerRefs.insert(ref) }
+        }
+        for ref in stickerRefs {
             if let sticker = catalog.sticker(ref) ?? manifest.embedded.stickers[ref.rawValue] { stickers[ref.rawValue] = sticker }
         }
         manifest.embedded = EmbeddedResources(papers: papers, covers: covers, stickers: stickers)

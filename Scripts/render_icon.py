@@ -29,7 +29,7 @@ DEFAULT = "iris"
 # icon_bg: the flat background. mark: the margin rule in light mode.
 # mark_dark: the margin rule on the dark appearance. page: paper color in light mode.
 THEMES = {
-    "iris": dict(icon_bg="#6A45E0", mark="#6A45E0", mark_dark="#A08BFF"),
+    "iris": dict(icon_bg="#4C3AD6", mark="#4C3AD6", mark_dark="#A08BFF"),
     "graphite": dict(icon_bg="#2C2C2E", mark="#2C2C2E", mark_dark="#D1D1D6"),
     "ocean": dict(icon_bg="#0A62C9", mark="#0A62C9", mark_dark="#5AA9FF"),
     "sage": dict(icon_bg="#2E7650", mark="#2E7650", mark_dark="#6CCB98"),

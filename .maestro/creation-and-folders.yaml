@@ -1,0 +1,41 @@
+appId: com.marginallybetter.notes
+name: Blank-space creation and folder actions
+---
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+- tapOn:
+    id: library-add-button
+- tapOn:
+    id: create-folder
+- assertVisible:
+    id: folder-name-field
+- tapOn:
+    id: folder-name-field
+- inputText: E2E folder
+- tapOn:
+    id: folder-create
+- assertVisible:
+    id: folder-tile-E2E folder
+- tapOn:
+    id: folder-tile-E2E folder
+- tapOn: Folder Actions
+- assertVisible: Rename
+- tapOn: Rename
+- tapOn: Cancel
+- tapOn:
+    id: new-note-button
+- assertVisible:
+    id: editor-back
+- tapOn:
+    id: editor-back
+- longPressOn:
+    id: 'note-tile-Note .*'
+- assertVisible: Duplicate
+- tapOn: Duplicate
+- assertVisible:
+    id: 'note-tile-Note .* copy'
+- takeScreenshot: folder-and-notes

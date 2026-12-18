@@ -1,0 +1,146 @@
+[
+  {
+    "id": "icon-star-fill",
+    "name": "Star",
+    "category": "Icons",
+    "emoji": "⭐️"
+  },
+  {
+    "id": "icon-heart-fill",
+    "name": "Heart",
+    "category": "Icons",
+    "emoji": "❤️"
+  },
+  {
+    "id": "icon-bolt-fill",
+    "name": "Bolt",
+    "category": "Icons",
+    "emoji": "⚡️"
+  },
+  {
+    "id": "icon-sparkles",
+    "name": "Sparkles",
+    "category": "Icons",
+    "emoji": "✨"
+  },
+  {
+    "id": "icon-leaf-fill",
+    "name": "Leaf",
+    "category": "Icons",
+    "emoji": "🍃"
+  },
+  {
+    "id": "icon-graduationcap-fill",
+    "name": "Cap",
+    "category": "Icons",
+    "emoji": "🎓"
+  },
+  {
+    "id": "icon-lightbulb-fill",
+    "name": "Light bulb",
+    "category": "Icons",
+    "emoji": "💡"
+  },
+  {
+    "id": "icon-checkmark-seal-fill",
+    "name": "Approved",
+    "category": "Icons",
+    "emoji": "✅"
+  },
+  {
+    "id": "icon-exclamationmark-triangle-fill",
+    "name": "Warning",
+    "category": "Icons",
+    "emoji": "⚠️"
+  },
+  {
+    "id": "icon-flag-fill",
+    "name": "Flag",
+    "category": "Icons",
+    "emoji": "🚩"
+  },
+  {
+    "id": "icon-pin-fill",
+    "name": "Pin",
+    "category": "Icons",
+    "emoji": "📌"
+  },
+  {
+    "id": "icon-bookmark-fill",
+    "name": "Bookmark",
+    "category": "Icons",
+    "emoji": "🔖"
+  },
+  {
+    "id": "icon-atom",
+    "name": "Atom",
+    "category": "Icons",
+    "emoji": "⚛️"
+  },
+  {
+    "id": "icon-function",
+    "name": "Function",
+    "category": "Icons",
+    "emoji": "ƒ"
+  },
+  {
+    "id": "icon-flask-fill",
+    "name": "Flask",
+    "category": "Icons",
+    "emoji": "🧪"
+  },
+  {
+    "id": "icon-globe-americas-fill",
+    "name": "Globe",
+    "category": "Icons",
+    "emoji": "🌎"
+  },
+  {
+    "id": "icon-music-note",
+    "name": "Note",
+    "category": "Icons",
+    "emoji": "🎵"
+  },
+  {
+    "id": "icon-paintpalette-fill",
+    "name": "Palette",
+    "category": "Icons",
+    "emoji": "🎨"
+  },
+  {
+    "id": "icon-brain-head-profile",
+    "name": "Brain",
+    "category": "Icons",
+    "emoji": "🧠"
+  },
+  {
+    "id": "icon-calendar",
+    "name": "Calendar",
+    "category": "Icons",
+    "emoji": "📅"
+  },
+  {
+    "id": "icon-questionmark-circle-fill",
+    "name": "Question",
+    "category": "Icons",
+    "emoji": "❓"
+  },
+  {
+    "id": "icon-star-circle-fill",
+    "name": "Gold star",
+    "category": "Icons",
+    "emoji": "🌟"
+  },
+  {
+    "id": "icon-hand-thumbsup-fill",
+    "name": "Thumbs up",
+    "category": "Icons",
+    "emoji": "👍"
+  },
+  {
+    "id": "icon-crown-fill",
+    "name": "Crown",
+    "category": "Icons",
+    "emoji": "👑"
+  }
+]

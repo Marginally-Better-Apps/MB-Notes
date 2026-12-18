@@ -157,6 +157,7 @@ public struct NotePackage: Hashable, Sendable {
         try FileManager.default.moveItem(at: root, to: destination)
         let imported = NotePackage(url: destination)
         try imported.writeManifest(manifest)
+        try imported.reidentifyHistory(as: manifest.id)
         return imported
     }
 

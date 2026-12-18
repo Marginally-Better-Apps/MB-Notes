@@ -13,16 +13,37 @@ final class AppModel {
     private(set) var catalog: PackCatalog = .empty
     /// Bumped whenever the library changes on disk so grids reload.
     private(set) var libraryVersion = 0
+    private let uiTesting: Bool
 
     init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        library = LibraryStore(root: documents.appendingPathComponent("Library", isDirectory: true))
+        #if DEBUG
+        uiTesting = ProcessInfo.processInfo.arguments.contains("-uiTesting") || ProcessInfo.processInfo.arguments.contains("uiTesting")
+        #else
+        let allowsTesting = Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES"
+        uiTesting = allowsTesting && (ProcessInfo.processInfo.arguments.contains("-uiTesting") || ProcessInfo.processInfo.arguments.contains("uiTesting"))
+        #endif
+        if uiTesting && ProcessInfo.processInfo.arguments.contains("-uiTestingResetWritingTools") {
+            UserDefaults.standard.removeObject(forKey: WritingToolSettings.key)
+            UserDefaults.standard.removeObject(forKey: "writingWindowAutoAdvance")
+            UserDefaults.standard.removeObject(forKey: "writingWindowLineHeight")
+        }
+        let libraryRoot = documents.appendingPathComponent(uiTesting ? "UITestLibrary" : "Library", isDirectory: true)
+        let keepTestLibrary = ProcessInfo.processInfo.arguments.contains("-uiTestingKeepLibrary") || ProcessInfo.processInfo.arguments.contains("uiTestingKeepLibrary")
+        if uiTesting && !keepTestLibrary { try? FileManager.default.removeItem(at: libraryRoot) }
+        library = LibraryStore(root: libraryRoot)
         packs = PackRegistry(
             builtInDirectory: Bundle.main.url(forResource: "Packs", withExtension: nil),
             userDirectory: documents.appendingPathComponent("Packs", isDirectory: true)
         )
         reloadPacks()
         seedLibraryIfNeeded()
+        if uiTesting {
+            EditingImageTestFixture.seed(in: library, catalog: catalog)
+            DocumentEditingTestFixture.seed(in: library, catalog: catalog)
+            SavedElementUITestFixture.seed(in: library, catalog: catalog)
+            InkEditingSafetyUITestFixture.seed(in: library, catalog: catalog)
+        }
         library.purgeTrash()
     }
 
@@ -86,6 +107,10 @@ final class AppModel {
         return try create(manifest, in: folder)
     }
 
+    func createWhiteboard(in folder: URL) throws -> NotePackage {
+        try create(NoteFactory.whiteboard(title: "Whiteboard " + Date().formatted(.dateTime.month(.abbreviated).day()), accentColor: AppTheme.current.accentHex), in: folder)
+    }
+
     private func create(_ manifest: NoteManifest, in folder: URL) throws -> NotePackage {
         let package = try library.createNote(manifest, in: folder)
         refreshLibrary()
@@ -132,6 +157,7 @@ final class AppModel {
             var manifest = try package.readManifest()
             manifest.id = UUID()
             try package.writeManifest(manifest)
+            try package.reidentifyHistory(as: manifest.id)
             return .note(package)
         }
         if PackInstaller.looksLikePack(url) {
@@ -154,15 +180,15 @@ final class AppModel {
 
     private func seedLibraryIfNeeded() {
         let key = "didSeedLibrary"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
+        guard uiTesting || !UserDefaults.standard.bool(forKey: key) else { return }
+        if !uiTesting { UserDefaults.standard.set(true, forKey: key) }
         guard library.contents(of: library.root).isEmpty else { return }
         let lined = PaperRef(template: ContentRef(packID: CorePack.id, itemID: "lined"))
-        guard let folder = try? library.createFolder(named: "School", in: library.root, metadata: FolderMetadata(color: "#6A45E0", symbol: "graduationcap.fill")) else { return }
+        guard let folder = try? library.createFolder(named: "School", in: library.root, metadata: FolderMetadata(color: BrandPalette.ink, symbol: "graduationcap.fill")) else { return }
         let manifest = NoteFactory.notebook(
             title: "Welcome to MB Notes",
             cover: ContentRef(packID: CorePack.id, itemID: "cloth"),
-            accentColor: "#6A45E0",
+            accentColor: BrandPalette.ink,
             paper: lined,
             titlePage: ContentRef(packID: CorePack.id, itemID: "title-minimal"),
             size: preferredPageSize,

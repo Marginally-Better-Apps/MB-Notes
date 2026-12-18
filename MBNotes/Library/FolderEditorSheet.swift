@@ -20,12 +20,15 @@ struct FolderEditorSheet: View {
                     VStack(spacing: 14) {
                         FolderGlyph(metadata: metadata)
                             .frame(width: 120)
-                        TextField("Name", text: $name)
-                            .multilineTextAlignment(.center)
-                            .font(.title3)
-                            .focused($nameFocused)
-                            .submitLabel(.done)
-                            .onSubmit(save)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Name").font(.subheadline).foregroundStyle(.secondary)
+                            TextField("Name", text: $name)
+                                .accessibilityIdentifier("folder-name-field")
+                                .font(.title3)
+                                .focused($nameFocused)
+                                .submitLabel(.done)
+                                .onSubmit(save)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
@@ -71,7 +74,10 @@ struct FolderEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", role: .cancel) { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button(editing == nil ? "Create" : "Done", role: .confirm, action: save) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(editing == nil ? "Create" : "Done", role: .confirm, action: save)
+                        .accessibilityIdentifier("folder-create")
+                }
             }
             .onAppear(perform: load)
             .defaultFocus($nameFocused, editing == nil)
@@ -92,8 +98,10 @@ struct FolderEditorSheet: View {
         do {
             if let editing {
                 var url = editing.url
-                if name != editing.name, !name.isEmpty { url = try app.library.rename(url, to: name) }
+                let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if cleanName != editing.name, !cleanName.isEmpty { url = try app.library.rename(url, to: cleanName) }
                 try app.library.writeFolderMetadata(metadata, at: url)
+                LibraryOperations.announceMove(from: editing.url, to: url)
             } else {
                 let url = try app.createFolder(named: name.isEmpty ? "New Folder" : name, in: parent, color: metadata.color, symbol: metadata.symbol)
                 try app.library.writeFolderMetadata(metadata, at: url)

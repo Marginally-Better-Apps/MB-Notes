@@ -40,11 +40,19 @@ public struct PageRenderer: @unchecked Sendable {
 
     /// Paper and any imported document page.
     public func drawBackground(_ page: PageSpec, in ctx: CGContext, rect: CGRect) {
+        guard page.size.width > 0, page.size.height > 0, rect.width > 0, rect.height > 0 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.translateBy(x: rect.minX, y: rect.minY)
+        ctx.scaleBy(x: rect.width / page.size.width, y: rect.height / page.size.height)
+        let backgroundSize = PageRotation.backgroundSize(for: page)
+        ctx.concatenate(PageRotation.backgroundTransform(for: page))
+        let pageRect = CGRect(x: 0, y: 0, width: backgroundSize.width, height: backgroundSize.height)
         let template = catalog.resolvePaper(page.paper.template, embedded: manifest.embedded)
-        TemplateRenderer.drawPaper(template, in: ctx, rect: rect, environment: environment(for: page), backgroundOverride: page.paper.background)
+        TemplateRenderer.drawPaper(template, in: ctx, rect: pageRect, environment: environment(for: page), backgroundOverride: page.paper.background)
         if let source = page.source, let url = package.fileURL(source.file), let document = SourceDocumentCache.shared.document(at: url),
            let pdfPage = document.page(at: source.pageIndex + 1) {
-            TemplateRenderer.drawPDFPage(pdfPage, in: ctx, rect: rect)
+            TemplateRenderer.drawPDFPage(pdfPage, in: ctx, rect: pageRect)
         }
     }
 
@@ -76,28 +84,36 @@ public struct PageRenderer: @unchecked Sendable {
                 TemplateRenderer.drawSticker(sticker, in: ctx, rect: frame, environment: env)
             case .image:
                 guard let path = element.image, let url = package.fileURL(path) else { break }
-                TemplateRenderer.drawAsset(url, page: 0, in: ctx, rect: frame, fill: false)
+                if let crop = element.imageCrop, let image = UIImage(contentsOfFile: url.path) {
+                    ImageCropRenderer.draw(image, crop: crop, in: ctx, rect: frame)
+                } else {
+                    TemplateRenderer.drawAsset(url, page: 0, in: ctx, rect: frame, fill: false)
+                }
+            case .shape:
+                guard let shape = element.shape else { break }
+                ShapeRenderer.draw(shape, in: ctx, rect: frame, scale: scale)
+            case .tape:
+                guard let tape = element.tape else { break }
+                ShapeRenderer.drawTape(tape, in: ctx, rect: frame)
             }
             ctx.restoreGState()
         }
     }
 
+    /// Study covers belong above handwriting as well as typed text and images.
+    public func drawTapeOverlay(_ page: PageSpec, in ctx: CGContext, rect: CGRect) {
+        var overlay = page
+        overlay.elements = page.elements.filter { $0.kind == .tape }
+        drawElements(overlay, in: ctx, rect: rect)
+    }
+
     public static func attributedString(for text: TextContent, scale: CGFloat = 1) -> NSAttributedString {
-        let size = CGFloat(text.fontSize) * scale
-        let font = text.fontName.flatMap { UIFont(name: $0, size: size) } ?? UIFont.systemFont(ofSize: size)
-        let paragraph = NSMutableParagraphStyle()
-        switch text.alignment {
-        case "center": paragraph.alignment = .center
-        case "right": paragraph.alignment = .right
-        default: paragraph.alignment = .left
-        }
-        let color = ColorSpec.hex(text.color).map { UIColor(cgColor: $0) } ?? .black
-        return NSAttributedString(string: text.string, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+        RichTextRenderer.attributedString(for: text, scale: scale)
     }
 
     public func ink(for page: PageSpec) -> PKDrawing? {
         guard let data = package.readInk(for: page.id) else { return nil }
-        return try? PKDrawing(data: data)
+        return try? InkDrawingArchive.drawing(from: data)
     }
 
     /// Draws ink in light appearance so dark-mode ink colors never leak into exports.
@@ -127,6 +143,7 @@ public struct PageRenderer: @unchecked Sendable {
             if includeInk, let drawing = ink ?? self.ink(for: page) {
                 drawInk(drawing, page: page, in: context.cgContext, rect: rect, scale: scale * 2)
             }
+            drawTapeOverlay(page, in: context.cgContext, rect: rect)
         }
     }
 
@@ -153,8 +170,50 @@ public struct PageRenderer: @unchecked Sendable {
         if manifest.kind == .notebook, let cover = manifest.cover {
             return Self.coverImage(cover, manifest: manifest, catalog: catalog, width: width)
         }
+        if manifest.kind == .whiteboard { return whiteboardThumbnail(width: width) }
         guard let first = manifest.pages.first else { return nil }
         return image(for: first, width: width)
+    }
+
+    /// A whiteboard overview loads only chunks near the last viewport center.
+    public func whiteboardThumbnail(width: CGFloat) -> UIImage {
+        let spec = manifest.whiteboard ?? WhiteboardSpec()
+        let viewport = CGRect(x: spec.center.x - 306, y: spec.center.y - 396, width: 612, height: 792)
+        let nearby = WhiteboardSpatialIndex(chunks: spec.chunks).intersecting(viewport)
+        let scale = width / viewport.width
+        var strokes: [WhiteboardOrderedStroke] = []
+        for chunk in spec.chunks where nearby.contains(chunk.id) {
+            guard let data = package.readInk(for: chunk.id), let drawing = try? InkDrawingArchive.drawing(from: data),
+                  drawing.strokes.count == chunk.strokeCount else { continue }
+            // Rebase into the overview before rendering, retaining small local ink
+            // coordinates even when the saved board viewport is far from the origin.
+            let transform = CGAffineTransform(translationX: chunk.origin.x - viewport.minX,
+                                              y: chunk.origin.y - viewport.minY)
+            for (index, stroke) in drawing.transformed(using: transform).strokes.enumerated() {
+                strokes.append(WhiteboardOrderedStroke(stroke: stroke, order: chunk.painterOrder(at: index)))
+            }
+        }
+        strokes.sort {
+            $0.stroke.path.creationDate == $1.stroke.path.creationDate ? $0.order < $1.order
+                : $0.stroke.path.creationDate < $1.stroke.path.creationDate
+        }
+        let drawing = PKDrawing(strokes: strokes.map(\.stroke))
+        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: 792 * scale), format: format).image { context in
+            UIColor.white.setFill(); context.fill(CGRect(x: 0, y: 0, width: width, height: 792 * scale))
+            var page = PageSpec(size: PageSize(width: 612, height: 792), paper: PaperRef(template: .blankPaper))
+            page.elements = spec.elements.map { element in
+                var local = element
+                local.frame.x -= viewport.minX; local.frame.y -= viewport.minY
+                return local
+            }
+            let rect = CGRect(x: 0, y: 0, width: width, height: 792 * scale)
+            drawElements(page, in: context.cgContext, rect: rect)
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                drawing.image(from: CGRect(origin: .zero, size: viewport.size), scale: scale).draw(in: rect)
+            }
+            drawTapeOverlay(page, in: context.cgContext, rect: rect)
+        }
     }
 
     public static func coverImage(_ cover: CoverSpec, manifest: NoteManifest, catalog: PackCatalog, width: CGFloat) -> UIImage {

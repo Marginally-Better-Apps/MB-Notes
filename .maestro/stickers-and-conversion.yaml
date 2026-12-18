@@ -1,0 +1,63 @@
+appId: com.marginallybetter.notes
+name: Sticker-only conversion and editor sheets
+---
+- launchApp:
+    arguments:
+      '-uiTesting': true
+      '-libraryLayout': gallery
+      '-sidebarSelection': library
+      '-folderPath': ''
+      '-appearance': dark
+- tapOn:
+    id: new-note-button
+- tapOn:
+    id: editor-stickers
+- tapOn: Search Stickers
+- inputText: Fire
+- tapOn:
+    id: 'sticker-choice-com\.marginallybetter\.core/emoji-fire'
+- assertVisible:
+    id: sticker-emoji-fire
+- tapOn:
+    id: editor-more
+- tapOn:
+    id: editor-handwriting
+- tapOn: Convert Page to Text…
+- assertVisible: No Handwriting Found
+- takeScreenshot: sticker-only-conversion
+- tapOn: Cancel
+- assertVisible:
+    id: sticker-emoji-fire
+- tapOn:
+    id: editor-more
+- tapOn:
+    id: editor-handwriting
+- tapOn: Convert Handwriting
+- assertVisible: Done
+- tapOn: Done
+- assertVisible:
+    id: sticker-emoji-fire
+- tapOn:
+    id: editor-mode-select
+- tapOn:
+    id: sticker-emoji-fire
+- tapOn:
+    id: editor-mode-view
+- tapOn:
+    id: editor-pages
+- assertVisible: Pages
+- tapOn: Done
+- tapOn:
+    id: editor-more
+- tapOn: Paper…
+- assertVisible: Paper
+- tapOn: Apply
+- assertVisible:
+    id: sticker-emoji-fire
+- tapOn:
+    id: editor-more
+- tapOn: Fit Page
+- assertNotVisible: Fit Page
+- assertVisible:
+    id: sticker-emoji-fire
+- takeScreenshot: sticker-editor

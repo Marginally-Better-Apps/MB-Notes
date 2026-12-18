@@ -36,6 +36,7 @@ public struct NoteManifest: Codable, Hashable, Sendable {
     /// a device that does not have the pack installed.
     public var embedded: EmbeddedResources
     /// Free-form storage for tools and future features. Unknown keys are preserved.
+    public var whiteboard: WhiteboardSpec?
     public var extensions: [String: JSONValue]
 
     public init(
@@ -62,6 +63,7 @@ public struct NoteManifest: Codable, Hashable, Sendable {
         self.tags = tags
         self.recordings = []
         self.embedded = EmbeddedResources()
+        self.whiteboard = nil
         self.extensions = [:]
     }
 
@@ -80,6 +82,7 @@ public struct NoteManifest: Codable, Hashable, Sendable {
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         recordings = try c.decodeIfPresent([RecordingSummary].self, forKey: .recordings) ?? []
         embedded = try c.decodeIfPresent(EmbeddedResources.self, forKey: .embedded) ?? EmbeddedResources()
+        whiteboard = try c.decodeIfPresent(WhiteboardSpec.self, forKey: .whiteboard)
         extensions = try c.decodeIfPresent([String: JSONValue].self, forKey: .extensions) ?? [:]
     }
 }
@@ -91,6 +94,8 @@ public enum NoteKind: String, Codable, Sendable, CaseIterable {
     case note
     /// Created by importing a PDF, slide deck, or other document.
     case document
+    /// An unbounded world stored as small, spatially indexed ink chunks.
+    case whiteboard
 }
 
 /// A reference to an item inside a content pack, written `pack-id/item-id`.
@@ -226,14 +231,20 @@ public struct PageSpec: Codable, Hashable, Sendable, Identifiable {
     public var source: PageSource?
     public var elements: [PageElement]
     public var createdAt: Date
+    public var navigation: PageNavigation
+    /// Clockwise quarter turns of the original paper/source background.
+    public var backgroundRotation: Int
 
-    public init(id: UUID = UUID(), size: PageSize, paper: PaperRef, source: PageSource? = nil, elements: [PageElement] = [], createdAt: Date = Date()) {
+    public init(id: UUID = UUID(), size: PageSize, paper: PaperRef, source: PageSource? = nil, elements: [PageElement] = [], createdAt: Date = Date(),
+                navigation: PageNavigation = PageNavigation(), backgroundRotation: Int = 0) {
         self.id = id
         self.size = size
         self.paper = paper
         self.source = source
         self.elements = elements
         self.createdAt = createdAt
+        self.navigation = navigation
+        self.backgroundRotation = ((backgroundRotation % 4) + 4) % 4
     }
 
     public init(from decoder: Decoder) throws {
@@ -244,6 +255,9 @@ public struct PageSpec: Codable, Hashable, Sendable, Identifiable {
         source = try c.decodeIfPresent(PageSource.self, forKey: .source)
         elements = try c.decodeIfPresent([PageElement].self, forKey: .elements) ?? []
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        navigation = try c.decodeIfPresent(PageNavigation.self, forKey: .navigation) ?? PageNavigation()
+        let rotation = try c.decodeIfPresent(Int.self, forKey: .backgroundRotation) ?? 0
+        backgroundRotation = ((rotation % 4) + 4) % 4
     }
 }
 
@@ -263,7 +277,7 @@ public struct PageSource: Codable, Hashable, Sendable {
 /// with the origin at the top-left corner.
 public struct PageElement: Codable, Hashable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
-        case text, sticker, image
+        case text, sticker, image, shape, tape
     }
 
     public var id: UUID
@@ -274,8 +288,14 @@ public struct PageElement: Codable, Hashable, Sendable, Identifiable {
     public var sticker: ContentRef?
     /// Path inside the package for `.image`, such as `media/<uuid>.png`.
     public var image: String?
+    public var shape: ShapeContent?
+    public var tape: TapeContent?
+    public var imageCrop: ImageCropContent?
+    public var isLocked: Bool
 
-    public init(id: UUID = UUID(), kind: Kind, frame: Rect, rotation: Double = 0, text: TextContent? = nil, sticker: ContentRef? = nil, image: String? = nil) {
+    public var editingLocked: Bool { isLocked || shape?.isLocked == true }
+
+    public init(id: UUID = UUID(), kind: Kind, frame: Rect, rotation: Double = 0, text: TextContent? = nil, sticker: ContentRef? = nil, image: String? = nil, shape: ShapeContent? = nil, tape: TapeContent? = nil, imageCrop: ImageCropContent? = nil, isLocked: Bool = false) {
         self.id = id
         self.kind = kind
         self.frame = frame
@@ -283,6 +303,25 @@ public struct PageElement: Codable, Hashable, Sendable, Identifiable {
         self.text = text
         self.sticker = sticker
         self.image = image
+        self.shape = shape
+        self.tape = tape
+        self.imageCrop = imageCrop
+        self.isLocked = isLocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        frame = try c.decode(Rect.self, forKey: .frame)
+        rotation = try c.decodeIfPresent(Double.self, forKey: .rotation) ?? 0
+        text = try c.decodeIfPresent(TextContent.self, forKey: .text)
+        sticker = try c.decodeIfPresent(ContentRef.self, forKey: .sticker)
+        image = try c.decodeIfPresent(String.self, forKey: .image)
+        shape = try c.decodeIfPresent(ShapeContent.self, forKey: .shape)
+        tape = try c.decodeIfPresent(TapeContent.self, forKey: .tape)
+        imageCrop = try c.decodeIfPresent(ImageCropContent.self, forKey: .imageCrop)
+        isLocked = try c.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
     }
 
     public static func text(_ string: String, frame: Rect, style: TextContent = TextContent()) -> PageElement {
@@ -298,13 +337,47 @@ public struct TextContent: Codable, Hashable, Sendable {
     public var fontSize: Double
     public var color: String
     public var alignment: String
+    public var bold: Bool
+    public var italic: Bool
+    public var underline: Bool
+    public var strikethrough: Bool
+    /// Additional space between lines, in page points.
+    public var lineSpacing: Double
+    public var listStyle: TextListStyle
+    /// Character styles use UTF-16 offsets, matching UITextView's selected range.
+    public var runs: [TextStyleRun]
 
-    public init(string: String = "", fontName: String? = nil, fontSize: Double = 17, color: String = "#1C1B2E", alignment: String = "left") {
+    public init(string: String = "", fontName: String? = nil, fontSize: Double = 17, color: String = "#1C1B2E", alignment: String = "left",
+                bold: Bool = false, italic: Bool = false, underline: Bool = false, strikethrough: Bool = false,
+                lineSpacing: Double = 0, listStyle: TextListStyle = .none, runs: [TextStyleRun] = []) {
         self.string = string
         self.fontName = fontName
         self.fontSize = fontSize
         self.color = color
         self.alignment = alignment
+        self.bold = bold
+        self.italic = italic
+        self.underline = underline
+        self.strikethrough = strikethrough
+        self.lineSpacing = lineSpacing
+        self.listStyle = listStyle
+        self.runs = runs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        string = try c.decodeIfPresent(String.self, forKey: .string) ?? ""
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 17
+        color = try c.decodeIfPresent(String.self, forKey: .color) ?? "#1C1B2E"
+        alignment = try c.decodeIfPresent(String.self, forKey: .alignment) ?? "left"
+        bold = try c.decodeIfPresent(Bool.self, forKey: .bold) ?? false
+        italic = try c.decodeIfPresent(Bool.self, forKey: .italic) ?? false
+        underline = try c.decodeIfPresent(Bool.self, forKey: .underline) ?? false
+        strikethrough = try c.decodeIfPresent(Bool.self, forKey: .strikethrough) ?? false
+        lineSpacing = try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 0
+        listStyle = try c.decodeIfPresent(TextListStyle.self, forKey: .listStyle) ?? .none
+        runs = try c.decodeIfPresent([TextStyleRun].self, forKey: .runs) ?? []
     }
 }
 

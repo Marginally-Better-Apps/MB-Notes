@@ -1,46 +1,7 @@
 import NoteEngine
-import NoteIntelligence
 import Observation
-import PDFKit
 import PencilKit
 import SwiftUI
-
-/// What touches do on the canvas.
-enum EditorMode: String, CaseIterable, Identifiable {
-    /// One finger scrolls and pages; nothing is edited. The iPhone default.
-    case view
-    /// Pencil and finger draw with the PencilKit tool picker.
-    case pen
-    /// Tap a page to place a text box; tap a text box to edit it.
-    case text
-    /// Tap, move, resize, and delete stickers, images, and text boxes.
-    case select
-
-    var id: String { rawValue }
-
-    var systemImage: String {
-        switch self {
-        case .view: return "hand.point.up.left"
-        case .pen: return "pencil.tip"
-        case .text: return "textformat"
-        case .select: return "cursorarrow.rays"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .view: return "View"
-        case .pen: return "Pen"
-        case .text: return "Text"
-        case .select: return "Select"
-        }
-    }
-}
-
-struct ElementSelection: Equatable {
-    let pageID: UUID
-    let elementID: UUID
-}
 
 /// Everything about the open note: pages, ink, elements, undo, and saving.
 @MainActor
@@ -52,7 +13,7 @@ final class EditorModel {
     /// Ink per page in page coordinates.
     private(set) var drawings: [UUID: PKDrawing] = [:]
 
-    var mode: EditorMode = .pen {
+    var mode: EditorMode = .view {
         didSet { if mode != .select { selection = nil } }
     }
     /// While on, handwriting turns into typed text a moment after the pen lifts.
@@ -66,8 +27,11 @@ final class EditorModel {
     /// Side by side or continuous; the note can override the app setting.
     var pageAxis: PageLayout.Axis {
         didSet {
+            canvas?.endTextEditing()
+            canvas?.flushInk()
             manifest.extensions["mbnotes.pageAxis"] = .string(pageAxis.rawValue)
             layoutVersion += 1
+            pendingScroll = currentPageIndex
             scheduleSave()
         }
     }
@@ -78,7 +42,8 @@ final class EditorModel {
     /// A page the canvas should show once it has rebuilt.
     var pendingScroll: Int?
     var selection: ElementSelection?
-    private(set) var isSaving = false
+    let writingTools = WritingToolSettings()
+    var selectionTools = CanvasSelectionTools()
     var recognitionByPage: [UUID: PageRecognition] = [:]
     var errorMessage: String?
     /// A short message to flash over the canvas, such as "Undo · Stroke".
@@ -87,26 +52,39 @@ final class EditorModel {
     var textStyle: TextContent
 
     /// One undo stack per note, shared by PencilKit, text views, and model changes.
-    let undoManager = UndoManager()
-    private(set) var canUndo = false
-    private(set) var canRedo = false
-    private(set) var undoTitle = ""
-    private(set) var redoTitle = ""
+    private let undoState = NoteUndoController()
+    var undoManager: UndoManager { undoState.manager }
+    var canUndo: Bool { undoState.canUndo }
+    var canRedo: Bool { undoState.canRedo }
+    var undoTitle: String { undoState.undoTitle }
+    var redoTitle: String { undoState.redoTitle }
 
-    weak var canvas: NoteCanvasController?
+    @ObservationIgnored weak var canvas: (any NoteCanvasSession)?
     let recording: RecordingController
 
     private var saveTask: Task<Void, Never>?
     private var hudTask: Task<Void, Never>?
-    private var recognitionTasks: [UUID: Task<Void, Never>] = [:]
-    private var savedInk: [UUID: Data] = [:]
+    private let textService: NoteTextService
+    private let documentConverter: (URL) async throws -> URL
+    private var isClosed = false
+    private let history: NoteHistoryStore
+    private let persistence: NotePersistenceService
+    private var rebuildingHistory = false
+    private var preparedHistoryMove: NoteHistoryStore.Move?
+    @ObservationIgnored private var conversionDiagnosticCount = 0
+    @ObservationIgnored private var historyDiagnosticCount = 0
     /// Pages removed from the manifest; their files go when the note is saved and they
     /// are still gone, so undo can bring them back in the meantime.
     private var orphanedPages = Set<UUID>()
-    private var undoObservers: [NSObjectProtocol] = []
 
-    init(package: NotePackage, catalog: PackCatalog) throws {
+    init(package: NotePackage, catalog: PackCatalog, textService: NoteTextService? = nil,
+         documentConverter: @escaping (URL) async throws -> URL = DocumentImporter.convertToPDF) throws {
+        self.textService = textService ?? NoteTextService()
+        self.documentConverter = documentConverter
         self.package = package
+        try NoteHistoryWriteTestFixture.restoreIfRequested(in: package)
+        history = NoteHistoryStore(package: package)
+        persistence = NotePersistenceService(package: package)
         self.catalog = catalog
         var manifest = try package.readManifest()
         if manifest.pages.isEmpty {
@@ -132,23 +110,30 @@ final class EditorModel {
             pageAxis = PageLayout.Axis(rawValue: defaults.string(forKey: "pageScrollAxis") ?? "") ?? .horizontal
         }
         if let data = defaults.data(forKey: "textStyle"), let style = try? NoteJSON.decoder.decode(TextContent.self, from: data) {
-            textStyle = TextContent(string: "", fontName: style.fontName, fontSize: style.fontSize, color: style.color, alignment: style.alignment)
+            textStyle = style.defaultStyle
         } else {
             textStyle = TextContent(fontSize: 17, color: "#1C1C1E")
         }
         recording = RecordingController(package: package)
+        var inkLoadingError: Error?
         for page in manifest.pages {
-            if let data = package.readInk(for: page.id) {
-                savedInk[page.id] = data
-                drawings[page.id] = (try? PKDrawing(data: data)) ?? PKDrawing()
+            let data: Data?
+            do { data = try Data(contentsOf: package.inkURL(for: page.id)) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { data = nil }
+            catch { data = nil; inkLoadingError = inkLoadingError ?? error }
+            if let data {
+                do {
+                    drawings[page.id] = try InkDrawingArchive.drawing(from: data)
+                    persistence.rememberInk(data, for: page.id)
+                } catch { inkLoadingError = inkLoadingError ?? error }
             }
             if let recognition = package.readRecognition(for: page.id) {
                 recognitionByPage[page.id] = recognition
             }
         }
         recording.editor = self
-        undoManager.levelsOfUndo = 100
-        observeUndo()
+        try restoreHistory(inkLoadingError: inkLoadingError)
+        try NoteHistoryWriteTestFixture.blockIfRequested(in: self)
         if recovered { save() }
     }
 
@@ -161,8 +146,7 @@ final class EditorModel {
     /// Changes whenever a page's ink or elements change, so thumbnails refresh.
     func pageRevision(_ pageID: UUID) -> Int {
         var hasher = Hasher()
-        hasher.combine(drawings[pageID]?.strokes.count ?? 0)
-        hasher.combine(drawings[pageID]?.bounds.width ?? 0)
+        hasher.combine(inkRevisions[pageID] ?? 0)
         hasher.combine(manifest.pages.first { $0.id == pageID }?.elements)
         hasher.combine(manifest.pages.first { $0.id == pageID }?.paper)
         return hasher.finalize()
@@ -170,36 +154,32 @@ final class EditorModel {
 
     // MARK: Undo
 
-    private func observeUndo() {
-        let center = NotificationCenter.default
-        for name in [NSNotification.Name.NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange, .NSUndoManagerCheckpoint] {
-            undoObservers.append(center.addObserver(forName: name, object: undoManager, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.refreshUndoState() }
-            })
+    func undo() {
+        traceHistory("undo-entry")
+        canvas?.endTextEditing(); canvas?.flushInk()
+        traceHistory("undo-after-flush")
+        guard undoManager.canUndo else { traceHistory("undo-unavailable"); return }
+        do {
+            guard let move = try history.move(undoing: true) else { traceHistory("undo-no-move"); return }
+            traceHistory("undo-candidate", moved: true)
+            preparedHistoryMove = move
+            let name = undoState.undo()
+            traceHistory("undo-native-return", moved: name != nil)
+            if let name { flash(name.isEmpty ? "Undo" : "Undo · \(name)") }
+        } catch {
+            traceHistory("undo-error", failed: true)
+            errorMessage = error.localizedDescription
         }
     }
 
-    private func refreshUndoState() {
-        canUndo = undoManager.canUndo
-        canRedo = undoManager.canRedo
-        undoTitle = undoManager.undoActionName
-        redoTitle = undoManager.redoActionName
-    }
-
-    func undo() {
-        guard undoManager.canUndo else { return }
-        let name = undoManager.undoActionName
-        canvas?.endTextEditing()
-        undoManager.undo()
-        flash(name.isEmpty ? "Undo" : "Undo · \(name)")
-    }
-
     func redo() {
+        canvas?.endTextEditing(); canvas?.flushInk()
         guard undoManager.canRedo else { return }
-        let name = undoManager.redoActionName
-        canvas?.endTextEditing()
-        undoManager.redo()
-        flash(name.isEmpty ? "Redo" : "Redo · \(name)")
+        do {
+            guard let move = try history.move(undoing: false) else { return }
+            preparedHistoryMove = move
+            if let name = undoState.redo() { flash(name.isEmpty ? "Redo" : "Redo · \(name)") }
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func flash(_ message: String) {
@@ -211,49 +191,193 @@ final class EditorModel {
         }
     }
 
-    /// Snapshots pages and ink, runs `change`, and registers an undo that restores the snapshot.
-    private func performPageChange(_ name: String, _ change: () -> Void) {
-        canvas?.flushInk()
-        let before = (pages: manifest.pages, drawings: drawings, index: currentPageIndex)
-        change()
-        let after = (pages: manifest.pages, drawings: drawings, index: currentPageIndex)
-        registerPageUndo(name, from: after, to: before)
-        pagesChanged()
+    /// Persists a serializable edit and registers its native undo command.
+    @discardableResult
+    private func performPageChange(_ name: String, _ change: () -> Void) -> Bool {
+        canvas?.endTextEditing(); canvas?.flushInk()
+        let originalManifest = manifest, originalDrawings = drawings
+        let originalIndex = currentPageIndex, originalOrphans = orphanedPages, originalRecognition = recognitionByPage
+        do {
+            let before = try historySnapshot()
+            change()
+            try recordEdit(name, before: before, after: historySnapshot())
+            pagesChanged()
+            return true
+        } catch {
+            manifest = originalManifest; drawings = originalDrawings; currentPageIndex = originalIndex
+            orphanedPages = originalOrphans; recognitionByPage = originalRecognition
+            canvas?.apply(); errorMessage = error.localizedDescription
+            return false
+        }
     }
 
-    private typealias PageSnapshot = (pages: [PageSpec], drawings: [UUID: PKDrawing], index: Int)
+    private func historySnapshot(inkOverride: (UUID, PKDrawing)? = nil) throws -> NoteUndoSnapshot {
+        try history.snapshot(manifest: manifest, catalog: catalog, pageIndex: currentPageIndex,
+                             drawings: drawings, inkOverride: inkOverride)
+    }
 
-    private func registerPageUndo(_ name: String, from: PageSnapshot, to: PageSnapshot) {
-        undoManager.registerUndo(withTarget: self) { model in
-            model.canvas?.flushInk(notify: false)
-            model.manifest.pages = to.pages
-            model.drawings = to.drawings
-            model.orphanedPages.subtract(to.pages.map(\.id))
-            model.currentPageIndex = min(to.index, max(0, to.pages.count - 1))
-            model.pendingScroll = model.currentPageIndex
-            model.registerPageUndo(name, from: to, to: from)
-            model.pagesChanged()
+    private func recordEdit(_ name: String, before: NoteUndoSnapshot, after: NoteUndoSnapshot) throws {
+        try NoteHistoryWriteTestFixture.blockForNextRecord(in: package)
+        if let entry = try history.record(name, noteID: manifest.id, before: before, after: after) {
+            registerHistoryAction(entry, undoing: true)
         }
-        undoManager.setActionName(name)
+    }
+
+    private func registerHistoryAction(_ entry: NoteUndoEntry, undoing: Bool) {
+        registerUndo(entry.name) { model in
+            if model.rebuildingHistory { model.registerHistoryAction(entry, undoing: !undoing); return }
+            model.traceHistory(undoing ? "native-undo-entry" : "native-redo-entry")
+            do {
+                let move: NoteHistoryStore.Move?
+                if let prepared = model.preparedHistoryMove { move = prepared; model.preparedHistoryMove = nil }
+                else { move = try model.history.move(undoing: undoing) }
+                guard let move else { model.traceHistory("native-no-move"); return }
+                model.traceHistory("native-before-apply", moved: true)
+                try model.applyHistory(move.snapshot, drawings: move.drawings)
+                model.pagesChanged()
+                model.registerHistoryAction(entry, undoing: !undoing)
+                model.traceHistory("native-complete", moved: true)
+            } catch {
+                model.traceHistory("native-error", failed: true)
+                model.preparedHistoryMove = nil
+                model.errorMessage = error.localizedDescription
+                // Direct keyboard/PencilKit undo can enter without the public preflight.
+                // Rebuild after UndoManager finishes, preserving the unchanged durable cursor.
+                Task { @MainActor [weak model] in
+                    guard let model, !model.isClosed, let saved = model.history.currentJournal else { return }
+                    model.rebuildNativeHistory(saved)
+                }
+            }
+        }
+    }
+
+    private func rebuildNativeHistory(_ saved: NoteUndoJournal) {
+        undoManager.removeAllActions()
+        rebuildingHistory = true
+        for entry in saved.entries { registerHistoryAction(entry, undoing: true) }
+        for _ in saved.cursor..<saved.entries.count { undoManager.undo() }
+        rebuildingHistory = false
+        undoState.refresh()
+    }
+
+    private func applyHistory(_ snapshot: NoteUndoSnapshot, drawings loaded: [UUID: PKDrawing]? = nil) throws {
+        let restored = try loaded ?? history.drawings(for: snapshot)
+        manifest.pages = snapshot.pages
+        for index in manifest.pages.indices {
+            manifest.pages[index].elements = ShapeGeometry.resolvingConnections(in: manifest.pages[index].elements)
+        }
+        manifest.defaultPaper = snapshot.defaultPaper
+        if let embedded = snapshot.embedded { manifest.embedded = embedded }
+        drawings = restored
+        for page in snapshot.pages { inkRevisions[page.id, default: 0] += 1 }
+        orphanedPages.subtract(snapshot.pages.map(\.id))
+        currentPageIndex = min(snapshot.pageIndex, max(0, snapshot.pages.count - 1))
+        pendingScroll = currentPageIndex
+        traceHistory("apply-history-complete", moved: true)
+    }
+
+    private func restoreHistory(inkLoadingError: Error? = nil) throws {
+        guard let saved = try history.restore(noteID: manifest.id) else {
+            // A valid journal can recover damaged document ink. Without one, do
+            // not publish an empty baseline or allow a later save to erase its bytes.
+            if inkLoadingError != nil {
+                throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey:
+                    "The note's ink could not be read. Its original files have been kept."])
+            }
+            try history.initialize(noteID: manifest.id, snapshot: historySnapshot())
+            return
+        }
+        // The journal is written before autosave, so it recovers the latest committed edit after a crash.
+        try applyHistory(saved.current)
+        rebuildNativeHistory(saved)
+        save()
+    }
+
+    private func registerUndo(_ name: String, _ action: @escaping (EditorModel) -> Void) {
+        undoState.register(name, target: self, action: action)
     }
 
     // MARK: Ink
 
-    /// Called by the canvas with each page's current ink.
-    func inkChanged(_ pages: [UUID: PKDrawing]) {
-        var changed: [UUID] = []
-        for (id, drawing) in pages where drawings[id]?.strokes.count != drawing.strokes.count || drawings[id]?.bounds != drawing.bounds {
-            changed.append(id)
+    private var inkRevisions: [UUID: Int] = [:]
+
+    /// Commits a page-local edit. Undo captures data and a page ID, never a canvas view.
+    func commitInk(_ drawing: PKDrawing, onPage pageID: UUID, replacing before: PKDrawing? = nil, name: String = "Stroke") {
+        guard pageIndex(pageID) != nil else { return }
+        let previous = before ?? self.drawing(for: pageID)
+        guard previous != drawing else { return }
+        do {
+            let beforeState = try historySnapshot(inkOverride: (pageID, previous))
+            replaceInk(drawing, onPage: pageID)
+            try recordEdit(name, before: beforeState, after: historySnapshot())
+            scheduleRecognition(for: pageID)
+            scheduleSave()
+        } catch {
+            replaceInk(previous, onPage: pageID); canvas?.reloadInk(onPage: pageID)
+            errorMessage = error.localizedDescription
         }
-        for id in drawings.keys where pages[id] == nil && !(drawings[id]?.strokes.isEmpty ?? true) { changed.append(id) }
-        drawings = pages
-        for id in changed { scheduleRecognition(for: id) }
-        scheduleSave()
     }
 
-    /// Updates ink without scheduling a save, used while a save is already running.
-    func replaceInk(_ pages: [UUID: PKDrawing]) {
-        drawings = pages
+    /// Copies in-flight ink for saving without ending the user's stroke or undo step.
+    func replaceInk(_ drawing: PKDrawing, onPage pageID: UUID) {
+        guard drawings[pageID] != drawing else { return }
+        drawings[pageID] = drawing
+        inkRevisions[pageID, default: 0] += 1
+    }
+
+    /// Ink and objects changed by one selection command form one durable undo step.
+    func commitCanvasEdit(onPage pageID: UUID, drawing: PKDrawing, elements: [PageElement], name: String, embedded: EmbeddedResources? = nil) {
+        guard let index = pageIndex(pageID) else { return }
+        canvas?.endTextEditing(); canvas?.flushInk()
+        let oldDrawing = self.drawing(for: pageID)
+        let oldElements = manifest.pages[index].elements
+        let oldEmbedded = manifest.embedded
+        guard oldDrawing != drawing || oldElements != elements || embedded != nil else { return }
+        do {
+            let before = try historySnapshot()
+            replaceInk(drawing, onPage: pageID)
+            manifest.pages[index].elements = ShapeGeometry.resolvingConnections(in: elements)
+            if let embedded { mergeEmbedded(embedded) }
+            do { try recordEdit(name, before: before, after: historySnapshot()) }
+            catch {
+                replaceInk(oldDrawing, onPage: pageID)
+                manifest.pages[index].elements = oldElements
+                manifest.embedded = oldEmbedded
+                throw error
+            }
+            canvas?.reloadElements(page: index)
+            canvas?.reloadInk(onPage: pageID)
+            scheduleRecognition(for: pageID); scheduleSave()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func mergeEmbedded(_ resources: EmbeddedResources) {
+        manifest.embedded.papers.merge(resources.papers) { original, _ in original }
+        manifest.embedded.covers.merge(resources.covers) { original, _ in original }
+        manifest.embedded.stickers.merge(resources.stickers) { original, _ in original }
+    }
+
+    func clearCurrentPage() {
+        guard let page = manifest.pages[safe: currentPageIndex] else { return }
+        commitCanvasEdit(onPage: page.id, drawing: PKDrawing(), elements: [], name: "Clear Page")
+    }
+
+    /// A document command captures values, not view references, in the note's history.
+    func performDocumentEdit(_ name: String, change: (inout NoteManifest, inout [UUID: PKDrawing]) -> Void) {
+        canvas?.endTextEditing(); canvas?.flushInk()
+        let originalManifest = manifest, originalDrawings = drawings
+        do {
+            let before = try historySnapshot()
+            change(&manifest, &drawings)
+            guard manifest != originalManifest || drawings != originalDrawings else { return }
+            do { try recordEdit(name, before: before, after: historySnapshot()) }
+            catch { manifest = originalManifest; drawings = originalDrawings; throw error }
+            layoutVersion += 1
+            currentPageIndex = min(currentPageIndex, max(0, manifest.pages.count - 1))
+            pendingScroll = currentPageIndex
+            for page in manifest.pages { inkRevisions[page.id, default: 0] += 1; scheduleRecognition(for: page.id) }
+            scheduleSave()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     // MARK: Pages
@@ -263,10 +387,10 @@ final class EditorModel {
         let size = reference?.size ?? .letter
         let page = PageSpec(size: size, paper: paper ?? reference?.paper ?? manifest.defaultPaper)
         let insertAt = min((index ?? currentPageIndex) + 1, manifest.pages.count)
-        performPageChange("Add Page") {
+        guard performPageChange("Add Page", {
             manifest.pages.insert(page, at: insertAt)
             currentPageIndex = insertAt
-        }
+        }) else { return }
         pendingScroll = insertAt
         flash("Page \(insertAt + 1) added")
     }
@@ -275,22 +399,22 @@ final class EditorModel {
         guard let original = manifest.pages[safe: index] else { return }
         var copy = original
         copy.id = UUID()
-        copy.elements = original.elements.map { var e = $0; e.id = UUID(); return e }
-        performPageChange("Duplicate Page") {
+        copy.elements = ElementDuplication.copying(original.elements)
+        guard performPageChange("Duplicate Page", {
             manifest.pages.insert(copy, at: index + 1)
-            drawings[copy.id] = drawings[original.id]
+            replaceInk(drawing(for: original.id), onPage: copy.id)
             if let recognition = recognitionByPage[original.id] { recognitionByPage[copy.id] = recognition }
-        }
+        }) else { return }
         pendingScroll = index + 1
     }
 
     func deletePage(_ index: Int) {
         guard manifest.pages.count > 1, let page = manifest.pages[safe: index] else { return }
-        performPageChange("Delete Page") {
+        guard performPageChange("Delete Page", {
             manifest.pages.remove(at: index)
             orphanedPages.insert(page.id)
             currentPageIndex = min(currentPageIndex, manifest.pages.count - 1)
-        }
+        }) else { return }
         flash("Page deleted")
     }
 
@@ -312,9 +436,11 @@ final class EditorModel {
     }
 
     func appendDocument(_ url: URL) async {
+        guard !isClosed, !Task.isCancelled else { return }
         canvas?.flushInk()
         do {
-            let pdf = try await DocumentImporter.convertToPDF(url)
+            let pdf = try await documentConverter(url)
+            guard !isClosed, !Task.isCancelled else { return }
             var updated = manifest
             let added = try DocumentImporter.appendPDF(pdf, to: package, manifest: &updated)
             performPageChange("Insert Document") { manifest = updated }
@@ -322,12 +448,14 @@ final class EditorModel {
                 pendingScroll = index
             }
         } catch {
+            guard !isClosed, !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     private func pagesChanged() {
         layoutVersion += 1
+        canvas?.apply()
         scheduleSave()
     }
 
@@ -340,24 +468,17 @@ final class EditorModel {
     /// Snapshots a page's elements, runs `change`, and registers an undo.
     private func performElementChange(_ name: String, onPage pageID: UUID, _ change: (inout [PageElement]) -> Void) {
         guard let p = pageIndex(pageID) else { return }
-        let before = manifest.pages[p].elements
-        change(&manifest.pages[p].elements)
-        let after = manifest.pages[p].elements
-        guard before != after else { return }
-        registerElementUndo(name, pageID: pageID, from: after, to: before)
-        canvas?.reloadElements(page: p)
-        scheduleSave()
-    }
-
-    private func registerElementUndo(_ name: String, pageID: UUID, from: [PageElement], to: [PageElement]) {
-        undoManager.registerUndo(withTarget: self) { model in
-            guard let p = model.pageIndex(pageID) else { return }
-            model.manifest.pages[p].elements = to
-            model.registerElementUndo(name, pageID: pageID, from: to, to: from)
-            model.canvas?.reloadElements(page: p)
-            model.scheduleSave()
+        let original = manifest.pages[p].elements
+        do {
+            let before = try historySnapshot()
+            change(&manifest.pages[p].elements)
+            manifest.pages[p].elements = ShapeGeometry.resolvingConnections(in: manifest.pages[p].elements)
+            try recordEdit(name, before: before, after: historySnapshot())
+            canvas?.reloadElements(page: p); scheduleSave()
+        } catch {
+            manifest.pages[p].elements = original; canvas?.reloadElements(page: p)
+            errorMessage = error.localizedDescription
         }
-        undoManager.setActionName(name)
     }
 
     func addElement(_ element: PageElement, toPage index: Int) {
@@ -367,6 +488,8 @@ final class EditorModel {
         case .text: name = "Add Text"
         case .sticker: name = "Add Sticker"
         case .image: name = "Add Photo"
+        case .shape: name = "Add Shape"
+        case .tape: name = "Add Tape"
         }
         performElementChange(name, onPage: page.id) { $0.append(element) }
     }
@@ -375,15 +498,35 @@ final class EditorModel {
     func updateElement(_ element: PageElement, onPage pageID: UUID, undoable: Bool = true) {
         guard let p = pageIndex(pageID), let e = manifest.pages[p].elements.firstIndex(where: { $0.id == element.id }) else { return }
         if undoable {
-            let name = element.kind == .text ? "Edit Text" : "Move"
+            let name = ElementEditAction.name(before: manifest.pages[p].elements[e], after: element)
             performElementChange(name, onPage: pageID) { $0[e] = element }
         } else {
             manifest.pages[p].elements[e] = element
+            manifest.pages[p].elements = ShapeGeometry.resolvingConnections(in: manifest.pages[p].elements)
             scheduleSave()
         }
     }
 
+    func commitTextEdit(before element: PageElement, after: PageElement?, onPage pageID: UUID) {
+        guard let p = pageIndex(pageID), let e = manifest.pages[p].elements.firstIndex(where: { $0.id == element.id }) else { return }
+        var baseline = manifest.pages[p].elements
+        baseline[e] = element
+        baseline = ShapeGeometry.resolvingConnections(in: baseline)
+        do {
+            var before = try historySnapshot()
+            before.pages[p].elements = baseline
+            if let after { manifest.pages[p].elements[e] = after }
+            else { manifest.pages[p].elements.remove(at: e) }
+            try recordEdit(after == nil ? "Delete Text" : "Edit Text", before: before, after: historySnapshot())
+            canvas?.reloadElements(page: p); scheduleSave()
+        } catch {
+            manifest.pages[p].elements = baseline; canvas?.reloadElements(page: p)
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func removeElement(_ id: UUID, onPage pageID: UUID) {
+        guard manifest.pages.first(where: { $0.id == pageID })?.elements.first(where: { $0.id == id })?.editingLocked != true else { return }
         if selection?.elementID == id { selection = nil }
         performElementChange("Delete", onPage: pageID) { $0.removeAll { $0.id == id } }
     }
@@ -412,7 +555,7 @@ final class EditorModel {
     }
 
     func rememberTextStyle(_ text: TextContent) {
-        textStyle = TextContent(string: "", fontName: text.fontName, fontSize: text.fontSize, color: text.color, alignment: text.alignment)
+        textStyle = text.defaultStyle
         if let data = try? NoteJSON.encoder.encode(textStyle) { UserDefaults.standard.set(data, forKey: "textStyle") }
     }
 
@@ -448,6 +591,7 @@ final class EditorModel {
     }
 
     func addImage(_ data: Data) {
+        guard !isClosed else { return }
         guard let image = UIImage(data: data), let png = image.pngData() ?? image.jpegData(compressionQuality: 0.9) else { return }
         let index = currentPageIndex
         guard let page = manifest.pages[safe: index], let path = try? package.addData(png, into: "media", fileExtension: "png") else { return }
@@ -464,17 +608,14 @@ final class EditorModel {
 
     /// Turns the given strokes on a page into a text box, as one undoable step.
     func convertStrokes(_ strokes: [PKStroke], onPage pageID: UUID) async {
-        guard let page = manifest.pages.first(where: { $0.id == pageID }), !strokes.isEmpty else { return }
-        let drawing = PKDrawing(strokes: strokes)
-        let lines = (try? await HandwritingRecognizer.recognize(drawing, pageSize: page.size)) ?? []
-        let text = lines.map(\.text).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let bounds = drawing.bounds
-        let lineHeight = bounds.height / CGFloat(max(1, lines.count))
-        var style = textStyle
-        style.fontSize = min(40, max(11, Double(lineHeight) * 0.72))
-        let frame = Rect(x: max(0, bounds.minX), y: bounds.minY - 2, width: min(page.size.width - bounds.minX, max(bounds.width + 40, 120)), height: bounds.height + 8)
-        replaceInk(removing: strokes, onPage: pageID, with: PageElement.text(text, frame: frame, style: style), name: "Convert to Text")
+        guard !isClosed, let page = manifest.pages.first(where: { $0.id == pageID }), !strokes.isEmpty else { return }
+        let revision = inkRevisions[pageID, default: 0]
+        let element = try? await textService.textElement(for: PKDrawing(strokes: strokes), pageSize: page.size, style: textStyle)
+        traceConversion("recognized", strokes: strokes.count, hasElement: element != nil,
+            revisionMatches: inkRevisions[pageID, default: 0] == revision)
+        guard let element, !isClosed, !Task.isCancelled, inkRevisions[pageID, default: 0] == revision,
+              manifest.pages.contains(where: { $0.id == pageID && $0.size == page.size }) else { return }
+        replaceInk(removing: strokes, onPage: pageID, with: element, name: "Convert to Text")
     }
 
     /// Replaces the page's whole ink with a text box.
@@ -487,28 +628,37 @@ final class EditorModel {
 
     private func replaceInk(removing strokes: [PKStroke], onPage pageID: UUID, with element: PageElement, name: String) {
         canvas?.flushInk()
-        let removed = Set(strokes.map { StrokeKey($0) })
-        let remaining = PKDrawing(strokes: drawing(for: pageID).strokes.filter { !removed.contains(StrokeKey($0)) })
-        undoManager.beginUndoGrouping()
-        performPageChange(name) {
-            drawings[pageID] = remaining
+        let current = drawing(for: pageID)
+        guard pageIndex(pageID) != nil, !strokes.isEmpty else { return }
+        guard let removed = InkStrokeOccurrences.indices(of: strokes, in: current.strokes) else {
+            traceConversion("exact-occurrences-rejected", strokes: strokes.count, hasElement: true, revisionMatches: true)
+            return
         }
-        if let index = pageIndex(pageID) { addElement(element, toPage: index) }
-        undoManager.setActionName(name)
-        undoManager.endUndoGrouping()
+        let remaining = InkEditing.removing(current, indices: removed)
+        performPageChange(name) {
+            replaceInk(remaining, onPage: pageID)
+            if let index = pageIndex(pageID) { manifest.pages[index].elements.append(element) }
+        }
         scheduleRecognition(for: pageID)
     }
 
-    /// Identifies a stroke by its path, since `PKStroke` is not Hashable.
-    struct StrokeKey: Hashable {
-        let date: Date
-        let count: Int
-        let start: CGPoint
-        init(_ stroke: PKStroke) {
-            date = stroke.path.creationDate
-            count = stroke.path.count
-            start = stroke.path.first?.location ?? .zero
-        }
+    private func traceConversion(_ stage: String, strokes: Int, hasElement: Bool, revisionMatches: Bool) {
+        guard Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES",
+              ProcessInfo.processInfo.arguments.contains("-uiTesting"), conversionDiagnosticCount < 16 else { return }
+        conversionDiagnosticCount += 1
+        print("[Automatic ink conversion] stage=\(stage) sequence=\(conversionDiagnosticCount) strokes=\(strokes) element=\(hasElement) revisionMatches=\(revisionMatches) closed=\(isClosed) cancelled=\(Task.isCancelled)")
+    }
+
+    private func traceHistory(_ stage: String, moved: Bool = false, failed: Bool = false) {
+        guard Bundle.main.object(forInfoDictionaryKey: "MBNotesUIAutomation") as? String == "YES",
+              ProcessInfo.processInfo.arguments.contains("-uiTesting"),
+              ProcessInfo.processInfo.arguments.contains("-captureHandwritingRecognition"),
+              historyDiagnosticCount < 32 else { return }
+        historyDiagnosticCount += 1
+        let journal = history.currentJournal
+        let strokes = drawings.values.reduce(0) { $0 + $1.strokes.count }
+        let elements = manifest.pages.reduce(0) { $0 + $1.elements.count }
+        print("[Note history diagnostic] stage=\(stage) sequence=\(historyDiagnosticCount) cursor=\(journal?.cursor ?? -1) entries=\(journal?.entries.count ?? 0) strokes=\(strokes) elements=\(elements) nativeUndo=\(undoManager.canUndo) nativeRedo=\(undoManager.canRedo) undoing=\(undoManager.isUndoing) redoing=\(undoManager.isRedoing) prepared=\(preparedHistoryMove != nil) moved=\(moved) failed=\(failed)")
     }
 
     // MARK: Saving
@@ -525,25 +675,12 @@ final class EditorModel {
     func save() {
         saveTask?.cancel()
         canvas?.flushInk(notify: false)
-        manifest.modifiedAt = Date()
-        NoteFactory.embedResources(in: &manifest, catalog: catalog)
         do {
-            try package.writeManifest(manifest)
-            for page in manifest.pages {
-                let data = drawings[page.id].map { $0.strokes.isEmpty ? Data() : $0.dataRepresentation() } ?? Data()
-                if savedInk[page.id] != data {
-                    try package.writeInk(data, for: page.id)
-                    savedInk[page.id] = data
-                }
-            }
-            // Pages deleted and not brought back by undo lose their files now.
-            let live = Set(manifest.pages.map(\.id))
-            for id in orphanedPages where !live.contains(id) && !undoManager.canUndo {
-                package.removePageFiles(id)
-                savedInk[id] = nil
-                drawings[id] = nil
-                orphanedPages.remove(id)
-            }
+            try history.checkpoint(historySnapshot())
+            let removed = try persistence.save(&manifest, catalog: catalog, drawings: drawings,
+                                               orphanedPages: orphanedPages, canUndo: undoManager.canUndo)
+            for id in removed { drawings[id] = nil }
+            orphanedPages.subtract(removed)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -551,25 +688,20 @@ final class EditorModel {
 
     /// Saves and writes the library thumbnail when the note closes.
     func close() {
+        guard !isClosed else { return }
         recording.shutDown()
-        undoManager.removeAllActions()
+        canvas?.shutDown()
+        isClosed = true
+        textService.cancelAll()
+        hudTask?.cancel()
         save()
+        undoState.close()
+        history.pruneUnusedInk()
         if let first = manifest.pages.first {
             let image = renderer.image(for: first, width: 360, ink: drawings[first.id])
             if let png = image.pngData() { try? package.writeThumbnail(png) }
         }
-        let text = noteContext(includeTranscripts: false)
-        let title = manifest.title
-        let package = package
-        // Tag notes with on-device topics in the background.
-        Task.detached {
-            let topics = await TextInsights.topics(for: title + "\n" + text)
-            guard !topics.isEmpty, var manifest = try? package.readManifest() else { return }
-            let merged = Array(Set(manifest.tags + topics)).sorted()
-            guard merged != manifest.tags else { return }
-            manifest.tags = merged
-            try? package.writeManifest(manifest)
-        }
+        persistence.inferTags(from: manifest.title + "\n" + noteContext(includeTranscripts: false))
     }
 
     func rename(_ title: String) {
@@ -582,21 +714,19 @@ final class EditorModel {
     // MARK: Handwriting recognition
 
     private func scheduleRecognition(for pageID: UUID) {
-        recognitionTasks[pageID]?.cancel()
-        recognitionTasks[pageID] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            await self?.recognize(pageID)
-        }
+        textService.schedule(pageID: pageID) { [weak self] in await self?.recognize(pageID) }
     }
 
     func recognize(_ pageID: UUID) async {
-        guard let page = manifest.pages.first(where: { $0.id == pageID }) else { return }
+        guard !isClosed, let page = manifest.pages.first(where: { $0.id == pageID }) else { return }
         let drawing = drawing(for: pageID)
-        let fingerprint = HandwritingRecognizer.fingerprint(of: drawing.dataRepresentation())
+        let fingerprint = NoteTextService.fingerprint(of: drawing)
+        let revision = inkRevisions[pageID, default: 0]
         if recognitionByPage[pageID]?.inkFingerprint == fingerprint { return }
-        let lines = (try? await HandwritingRecognizer.recognize(drawing, pageSize: page.size)) ?? []
-        let recognition = PageRecognition(inkFingerprint: fingerprint, lines: lines)
+        guard let recognition = try? await textService.recognize(drawing, pageSize: page.size, fingerprint: fingerprint),
+              !isClosed, !Task.isCancelled,
+              manifest.pages.contains(where: { $0.id == pageID && $0.size == page.size }),
+              inkRevisions[pageID, default: 0] == revision else { return }
         recognitionByPage[pageID] = recognition
         try? package.writeRecognition(recognition, for: pageID)
     }
@@ -609,24 +739,8 @@ final class EditorModel {
     // MARK: Text for search, export, and AI
 
     func noteContext(includeTranscripts: Bool = true) -> String {
-        var parts: [String] = []
-        for (index, page) in manifest.pages.enumerated() {
-            var pageText: [String] = []
-            pageText += page.elements.compactMap { $0.text?.string }.filter { !$0.isEmpty }
-            if let recognized = recognitionByPage[page.id]?.text, !recognized.isEmpty { pageText.append(recognized) }
-            if let source = page.source, let url = package.fileURL(source.file), let text = SourceText.text(of: url, page: source.pageIndex), !text.isEmpty {
-                pageText.append(text)
-            }
-            if !pageText.isEmpty { parts.append("Page \(index + 1):\n" + pageText.joined(separator: "\n")) }
-        }
-        if includeTranscripts {
-            for recording in manifest.recordings {
-                if let transcript = package.readTranscript(recording) {
-                    parts.append("Recording “\(recording.title)” transcript:\n" + transcript.visibleText())
-                }
-            }
-        }
-        return parts.joined(separator: "\n\n")
+        textService.context(manifest: manifest, package: package, recognition: recognitionByPage,
+                            includeTranscripts: includeTranscripts)
     }
 
     // MARK: Export
@@ -635,17 +749,5 @@ final class EditorModel {
         save()
         await recognizeAll()
         return try? PDFExporter(renderer: renderer).export(options: .init(includeRecognizedText: true, includeTranscripts: includeTranscripts), inkOverrides: drawings)
-    }
-}
-
-/// Text embedded in imported PDFs, so slides and handouts are searchable and usable by AI.
-enum SourceText {
-    private static let cache = NSCache<NSURL, PDFDocument>()
-
-    static func text(of url: URL, page: Int) -> String? {
-        let document = cache.object(forKey: url as NSURL) ?? PDFDocument(url: url)
-        guard let document else { return nil }
-        cache.setObject(document, forKey: url as NSURL)
-        return document.page(at: page)?.string
     }
 }
